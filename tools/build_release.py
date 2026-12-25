@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Package reviewed source files only, even in a folder with a connected profile."""
+from hashlib import sha256
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = (
+    ".gitignore", "LICENSE", "README.md", "CONTRIBUTING.md", "Start Rook.cmd", "requirements.txt",
+    "app.py", "desk.py", "group_control.py", "members.py", "moderation.py",
+    "project.py", "replies.py", "rules.py",
+    "test_automation.py", "test_desk.py", "test_group_control.py", "test_rook.py",
+    "test_rules.py", "test_startup.py",
+    "web/controls.js", "web/desk.js", "web/groups.js", "web/index.html",
+    "web/rook-profile.png", "web/rook.css", "web/rook.js", "web/rook.svg", "web/tools.js",
+    "docs/development.md", "docs/guide.md", "docs/inbox.png", "tools/build_release.py",
+)
+
+
+def build():
+    out = ROOT / "dist"
+    out.mkdir(exist_ok=True)
+    archive = out / "Rook-source.zip"
+    sources = []
+    for name in FILES:
+        path = ROOT / name
+        if not path.is_file() or path.resolve() != path:
+            raise SystemExit(f"Missing or redirected release file: {name}")
+        sources.append((path, "Rook/" + name))
+
+    with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
+        for path, name in sources:
+            package.write(path, name)
+    digest = sha256(archive.read_bytes()).hexdigest()
+    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    print(f"{archive.name} ({len(sources)} files)  SHA-256 {digest}")
+
+
+if __name__ == "__main__":
+    build()
