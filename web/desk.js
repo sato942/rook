@@ -185,7 +185,7 @@ async function deskQueue(view,only=null,term="",page={}){
       const idx=items.push({g,m,data})-1;
       return '<button data-entry="'+idx+'" class="'+(reports?"post":"row")+'">'+(reports?
         '<div class="postMain">'+postHTML(m)+'</div>':
-        '<span class="rowtext"><strong>'+nameOf(m.name)+'</strong><small>'+esc(m.note||roleName(m.role))+' · #'+m.id+'</small></span>'+
+        '<span class="rowtext"><strong>'+nameOf(m.name)+'</strong><small>'+esc(m.nameWarning||m.note||roleName(m.role))+' · #'+m.id+'</small></span>'+
         (m.unread?'<span class="count">'+m.unread+'</span>':"")+icon("right"))+'</button>';
     }).join("")+'</div>';
     if(data.before||page[g.id])html+='<div class="pagination">'+
@@ -236,6 +236,7 @@ async function deskThread(gid,m,direct,back,before=null){
     const to=d.waiting?"Waiting for the contact to connect.":direct?(d.invite?"Send a contact invitation with this message.":"Only this contact and Rook can see this chat."):"Visible to this member and group moderators.";
     const messages=d.rows.slice().reverse().map(r=>'<div class="threadPost">'+postHTML(r)+'</div>').join("");
     pane(title,room(gid)+'<h3>'+nameOf(m.name)+' · #'+m.id+'</h3><p>'+to+'</p>'+
+      (pending&&m.nameWarning?'<div class="note warn">'+esc(m.nameWarning)+'</div>':"")+
       (d.before?deskBtn("olderThread","Older messages","plain"):"")+
       '<div id="threadHistory">'+(messages||"<p>No messages here yet.</p>")+'</div>'+
       (before?deskBtn("latestThread","Latest messages","plain"):"")+unlock(gid)+
@@ -260,7 +261,8 @@ async function deskThread(gid,m,direct,back,before=null){
     for(const action of ["approve","kick"])wire(action==="approve"?"approveRequest":"declineRequest",()=>{
       const role=$("f-joinRole").value;
       confirmDesk(gid,action==="approve"?"Approve as "+roleName(role):"Decline request",
-        "<p>"+nameOf(m.name)+" · #"+m.id+"</p>",{action,...who(m),role},back,"",action==="kick");
+        "<p>"+nameOf(m.name)+" · #"+m.id+"</p>"+(m.nameWarning?'<div class="note warn">'+esc(m.nameWarning)+'</div>':""),
+        {action,...who(m),role},back,"",action==="kick");
     });
   }catch(e){if(current())pane(title,room(gid)+'<p class="note warn">'+esc(e.message)+'</p>',back)}
 }

@@ -9,10 +9,12 @@ import re
 import sqlite3
 import time
 
-from rules import ATTACHMENTS, POSTS, Rules, ReviewError, description, signature
+from rules import (ATTACHMENTS, POSTS, REMOVALS, RULE_KEYS, Match, Rules,
+                   ReviewError, description, plan, signature)
 
 WINDOW = 30
 COPIES = 4
+BURST_SECONDS = 30
 # These are Rook's minimum roles. Even a local strike requires an armed group.
 ROLE_LEVEL = {"moderator": 1, "admin": 2, "owner": 3}
 REQUIRED_ROLES = {
@@ -103,10 +105,18 @@ class Inbox:
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(cases)")}
         if "planned" not in columns:
             self.db.execute("ALTER TABLE cases ADD COLUMN planned INTEGER DEFAULT 0")
+        if "plan" not in columns:
+            self.db.execute("ALTER TABLE cases ADD COLUMN plan TEXT DEFAULT ''")
         if "report_id" not in columns:
             self.db.execute("ALTER TABLE cases ADD COLUMN report_id INTEGER")
         if "media" not in columns:
             self.db.execute("ALTER TABLE cases ADD COLUMN media TEXT DEFAULT ''")
+        if "matches" not in columns:
+            self.db.execute("ALTER TABLE cases ADD COLUMN matches TEXT NOT NULL DEFAULT '[]'")
+        if "notice_at" not in columns:
+            self.db.execute("ALTER TABLE cases ADD COLUMN notice_at REAL")
+        if "burst_id" not in columns:
+            self.db.execute("ALTER TABLE cases ADD COLUMN burst_id INTEGER")
         self.prune()
 
     def prune(self):
@@ -125,19 +135,72 @@ class Inbox:
             )
         """, (gid, json.dumps(ids))).fetchall()
 
-    def add(self, group, member, text, ids, kind, reason, now, error="", *, item=None, planned=False):
+    def add(self, group, member, text, ids, kind, reason, now, error="", *, item=None, planned=False, plan="", matches=()):
         preview = text if len(text) <= 1200 else text[:1199] + "…"
         cur = self.db.execute("""
-            INSERT INTO cases (gid,room,mid,author,body,digest,targets,kind,reason,created,changed,error,planned,media)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO cases (gid,room,mid,author,body,digest,targets,kind,reason,created,changed,error,planned,plan,media,matches)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, (group["groupId"], group_name(group), member.get("groupMemberId"), label(member),
               preview, fingerprint(signature(item) if item else text), json.dumps(ids), kind, reason,
-              now, now, error, int(planned), item["content"]["msgContent"]["type"] if item else ""))
+              now, now, error, int(planned), plan, item["content"]["msgContent"]["type"] if item else "",
+              json.dumps(matches)))
         return cur.lastrowid
+
+    def record_post(self, group, member, item, ids, hits, config, now):
+        """Store one decision. A winning repeat rule can absorb earlier reviews of those copies."""
+        hit = hits[0]
+        matches = [h.summary(config) for h in hits]
+        reason = "\n".join(dict.fromkeys(h.reason for h in hits))
+        planned = hit.action in REMOVALS
+        outcome = plan(config, hit.action, kind=hit.kind)
+        pending, protected = [], set()
+        for row in self.matching(group["groupId"], ids):
+            targets = json.loads(row["targets"])
+            if item["meta"]["itemId"] in targets:
+                return None  # Already received, including a decided or unconfirmed case.
+            if (row["status"] != "pending" or row["error"] or row["kind"] == "report"
+                    or not all(m in matches for m in json.loads(row["matches"]))):
+                protected.update(targets)
+            else:
+                pending.append((row["id"], targets))
+        ids = [iid for iid in ids if iid not in protected]
+        if not pending:
+            case_id = self.add(group, member, description(item) or item["content"]["msgContent"]["type"],
+                               ids, hit.kind, reason, now, item=item, planned=planned, plan=outcome, matches=matches)
+            return case_id, True
+
+        # A burst may contain several pending single-post reviews. Merge them atomically
+        # and invalidate any confirmation the moderator opened before this post arrived.
+        case_id = pending[0][0]
+        older = [i for _, targets in pending for i in targets if i not in ids and i not in protected]
+        combined = list(dict.fromkeys(older + ids))
+        self.db.execute("BEGIN")
+        try:
+            self.db.execute("""UPDATE cases SET targets=?,kind=?,reason=?,changed=?,planned=?,
+                            plan=?,matches=?,revision=revision+1 WHERE id=?""",
+                            (json.dumps(combined), hit.kind, reason, now, planned, outcome, json.dumps(matches), case_id))
+            self.db.executemany("DELETE FROM cases WHERE id=?", [(i,) for i, _ in pending[1:]])
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+        return case_id, False
 
     def update(self, case_id, status, error=""):
         self.db.execute("UPDATE cases SET status=?,changed=?,error=?,revision=revision+1 WHERE id=?",
                         (status, time.time(), error, case_id))
+
+    def finish_post(self, row, status):
+        """Keep individual targets for duplicate checks. Only Activity groups these cases."""
+        now = time.time()
+        since = now - BURST_SECONDS
+        # Anchor a burst to its first post, or to its warning/strike if that came later.
+        # Suppressed posts must not keep extending the cooldown.
+        prior = self.db.execute("""SELECT burst_id FROM cases WHERE gid=? AND mid=? AND burst_id IS NOT NULL
+            AND ((id=burst_id AND changed>?) OR notice_at>?) ORDER BY changed DESC LIMIT 1""",
+            (row["gid"], row["mid"], since, since)).fetchone()
+        self.db.execute("UPDATE cases SET status=?,burst_id=?,changed=?,error='',revision=revision+1 WHERE id=?",
+                        (status, prior[0] if prior else row["id"], now, row["id"]))
 
     def reconcile(self, gid, deleted, archived=()):
         """Only close a case when its last original or its own report is gone."""
@@ -154,13 +217,13 @@ class Inbox:
             elif row["report_id"] and row["report_id"] in archived:
                 self.update(row["id"],"kept")
 
-    def list(self):
+    def list(self, *, activity=False):
         rows = self.db.execute("""
-            SELECT id,gid,mid,room,author,body,kind,reason,created,changed,status,error,revision,planned,media,report_id,
+            SELECT id,gid,mid,room,author,body,kind,reason,created,changed,status,error,revision,planned,plan,media,report_id,matches,burst_id,
                    json_array_length(targets) AS copies,mid IS NOT NULL AS identified
-            FROM cases ORDER BY changed DESC
-        """)
-        return [dict(row) for row in rows]
+            FROM cases WHERE status != 'handled' OR (? AND burst_id IS NOT NULL) ORDER BY changed DESC,id DESC
+        """, (activity,))
+        return [dict(row, matches=json.loads(row["matches"])) for row in rows]
 
 
 class Moderator:
@@ -169,6 +232,7 @@ class Moderator:
         self.rules = Rules(inbox.db)
         self.groups = {}
         self.live = {}  # group ID -> arm time. Never persisted.
+        self.rename_waits = {}  # (group, member) -> (case, deadline), only during this Live session
         self.recent = defaultdict(lambda: deque(maxlen=COPIES))
         self.members = None
         self.api = None
@@ -176,7 +240,13 @@ class Moderator:
         self.next_alert = 0
         self.alert_error = ""
 
+    def cancel_rename(self, gid, mid=None):
+        for key in list(self.rename_waits):
+            if key[0] == gid and (mid is None or mid == key[1]):
+                del self.rename_waits[key]
+
     def disarm(self, gid):
+        self.cancel_rename(gid)
         self.live.pop(gid, None)
         self.reset_window(gid)
 
@@ -242,79 +312,65 @@ class Moderator:
         mid = member["groupMemberId"]
         skips = self.members.exemptions(gid,member) if self.members else set()
         hits, trusted = self.rules.check(gid, mid, item, sent, now, self.live.get(gid, 0), skips)
-        if hits:
-            if self.inbox.matching(gid, [iid]):
-                return
-            hit = next((h for h in hits if h.action == "remove"), hits[0])
-            planned = hit.action == "remove"
-            reason = "\n".join(dict.fromkeys(h.reason for h in hits))
-            case_id = self.inbox.add(group, member, description(item) or content["type"], [iid],
-                                     hit.kind, reason, now, item=item, planned=planned)
-            if planned and gid in self.live and self.live[gid] <= sent <= now + 2 and sent >= now - 30:
-                try:
-                    await self.remove(case_id, automatic=True)
-                    return
-                except ReviewError:
-                    pass
-            await self.alert()
+        config = self.rules.get(gid)[0]
+        copies = []
+        if not trusted and content["type"] in ("text", "link") and not item.get("quotedItem"):
+            copies = self.check_spam(gid, mid, item, text, sent, now, skips, config, hits)
+        if not hits:
             return
-        if trusted or content["type"] not in ("text", "link") or item.get("quotedItem"):
+
+        # Rank once across all eligible rules. Only a winning repeat rule can target earlier copies.
+        # On an exact tie, keep identical copies together in a single case.
+        hits.sort(key=lambda h: (h.priority(config), h.kind in ("repeat", "flood")), reverse=True)
+        hit = hits[0]
+        batch = hit.kind in ("flood", "repeat")
+        decision = self.inbox.record_post(group, member, item, copies if batch else [iid], hits, config, now)
+        if not decision:
             return
-        similar = ("similar" not in skips and self.rules.similar(gid,mid,iid,text,sent,now,self.live.get(gid,0)))
+        case_id, notify = decision
+        # Keep the sliding window. record_post excludes already decided copies.
+        await self.respond(gid, case_id, member, hit.action, sent, now, notify=notify)
+        return case_id
+
+    def check_spam(self, gid, mid, item, text, sent, now, skips, config, hits):
+        iid = item["meta"]["itemId"]
+        armed = self.live.get(gid, 0)
+        if "similar" not in skips and self.rules.similar(gid, mid, iid, text, sent, now, armed):
+            hits.append(Match("similar", "Three similar posts from one member in a minute.",
+                              config["similar_action"]))
         linked = bool(URL.search(text))
         if not linked and len(text) < 20:
-            return
+            return []
         key = (gid, mid, fingerprint(signature(item)))
-        burst = False
-        if now - WINDOW <= sent <= now + 2 and sent >= self.live.get(gid, 0):
+        copies = []
+        if max(armed, now - WINDOW) <= sent <= now + 2:
             posts = self.recent[key]
             while posts and posts[0][0] < now - WINDOW:
                 posts.popleft()
             if any(post[1] == iid for post in posts):
-                return
+                return []
             posts.append((sent, iid))
-            burst = len(posts) == COPIES and max(t for t, _ in posts) - min(t for t, _ in posts) <= WINDOW
-        if burst and "flood" not in skips:
-            ids = [i for _, i in posts]
-            kind = "flood" if linked else "repeat"
-            reason = "Four identical posts from the same member within 30 seconds."
-        elif similar:
-            ids,kind=[iid],"similar"
-            reason="Three very similar posts from one member within a minute. Check for spam."
-        elif linked and "lure" not in skips and LURE.search(text):
-            ids, kind = [iid], "link"
-            reason = "A link appears alongside language often used in scams."
-            # Avoid multiple alerts for the same promotion within one burst.
-            if key in self.recent and len(self.recent[key]) > 1:
-                return
-        else:
-            return
-        existing = self.inbox.matching(gid, ids)
-        if any(r["status"] == "kept" or r["kind"] == "report" for r in existing):
-            return
-        acted = {i for r in existing if r["status"] != "pending" for i in json.loads(r["targets"])}
-        pending = [r for r in existing if r["status"] == "pending"]
-        ids = [i for i in ids if i not in acted]
-        if not ids:
-            return
-        planned = kind == "flood" and self.rules.get(gid)[0]["flood"] == "remove"
-        if pending:
-            case = pending[0]
-            if not burst or case["error"]:
-                return
-            case_id = case["id"]
-            combined = list(dict.fromkeys(json.loads(case["targets"]) + ids))
-            self.inbox.db.execute("UPDATE cases SET targets=?,kind=?,reason=?,changed=?,planned=?,revision=revision+1 WHERE id=?",
-                                  (json.dumps(combined), kind, reason, now, planned, case_id))
-        else:
-            case_id = self.inbox.add(group, member, text, ids, kind, reason, now, item=item, planned=planned)
-        if planned and gid in self.live:
+            repeated = config["flood"] if linked else config["repeat_action"]
+            if (len(posts) == COPIES and "flood" not in skips and repeated != "off"
+                    and max(t for t, _ in posts) - min(t for t, _ in posts) <= WINDOW):
+                copies = [i for _, i in posts]
+                hits.append(Match("flood" if linked else "repeat",
+                                  "Four identical posts from the same member within 30 seconds.", repeated))
+        lure = config["lure_action"]
+        if (linked and "lure" not in skips and lure != "off" and LURE.search(text)
+                and (hits or lure in REMOVALS or len(self.recent.get(key, ())) <= 1)):
+            hits.append(Match("link", "A link appears alongside language often used in scams.", lure))
+        return copies
+
+    async def respond(self, gid, case_id, member, action, sent, now, *, notify=True):
+        if (action != "review" and gid in self.live
+                and max(self.live[gid], now - WINDOW) <= sent <= now + 2):
             try:
-                await self.remove(case_id, automatic=True)
+                await self.apply_post(case_id, action, automatic=True, sender=member)
                 return
             except ReviewError:
-                pass
-        if not pending:
+                notify = True
+        if notify:
             await self.alert()
 
     async def report(self, group, item, content, now):
@@ -360,7 +416,7 @@ class Moderator:
         if matches:
             for row in matches:
                 if row["status"] == "pending" or (row["status"] == "kept" and row["kind"] != "report"):
-                    self.inbox.db.execute("UPDATE cases SET kind='report',report_id=?,planned=0,reason=?,changed=?,status='pending',revision=revision+1 WHERE id=?",
+                    self.inbox.db.execute("UPDATE cases SET kind='report',report_id=?,planned=0,plan='',matches='[]',reason=?,changed=?,status='pending',revision=revision+1 WHERE id=?",
                                           (item["meta"]["itemId"], reason, now, row["id"]))
                     await self.alert()
             return
@@ -400,7 +456,7 @@ class Moderator:
             raise ReviewError(issue)
         return chat
 
-    async def checked_author(self, gid, mid, feature, count=1):
+    async def checked_author(self, gid, mid, feature, count=1, *, verify=None):
         chat = await self.checked_group(gid, feature, count)
         own = chat["chatInfo"]["groupInfo"]["membership"]
         members = await self.api.api_list_members(gid)
@@ -409,9 +465,14 @@ class Moderator:
                 or mid == own.get("groupMemberId") or author.get("memberStatus") in
                 {"removed","left","deleted","invited","rejected","pending_approval","pending_review"}):
             raise ReviewError("This author is unavailable or protected. Check in SimpleX.")
+        if verify:
+            verify(chat["chatInfo"]["groupInfo"], members, author)
         return author, chat
 
     async def remove(self, case_id, automatic=False, expected_delete=None):
+        await self.apply_post(case_id, "remove", automatic, expected_delete)
+
+    async def apply_post(self, case_id, action, automatic=False, expected_delete=None, sender=None):
         row = self.inbox.get(case_id)
         gid = row["gid"]
         ids = json.loads(row["targets"])
@@ -419,9 +480,15 @@ class Moderator:
             raise ReviewError("Live moderation is off for this group.")
         if row["status"] != "pending" or not ids or not row["mid"]:
             raise ReviewError("There is no verified pending message to remove.")
+        follow = {"warn": "warn", "remove_warn": "warn", "remove_strike": "strike", "remove_block": "ban"}.get(action)
         try:
             # Re-read originals and current permissions. Never trust IDs from the browser.
             author, chat = await self.checked_author(gid, row["mid"], "remove", 200)
+            if follow and (not self.members or not author.get("memberId") or not sender or
+                           sender.get("memberId") != author["memberId"] or author.get("memberStatus") not in ACTIVE):
+                raise ReviewError("Member identity changed. Check this message.")
+            if automatic and self.members and RULE_KEYS.get(row["kind"], row["kind"]) in self.members.exemptions(gid, author):
+                raise ReviewError("This member is now exempt from this rule.")
             if expected_delete is not None and expected_delete != full_delete(chat["chatInfo"]["groupInfo"]):
                 raise ReviewError("Deletion settings changed. Check the updated confirmation.")
             originals = {i["meta"]["itemId"]: i for i in chat["chatItems"]}
@@ -435,18 +502,36 @@ class Moderator:
                         or fingerprint(signature(item) if row["media"] else body.get("text", "").strip()) != row["digest"]
                         or item["meta"].get("itemLive") or item["meta"].get("itemEdited")):
                     raise ReviewError("Original changed or unavailable in recent history. Check in SimpleX.")
-                if automatic and (not row["planned"] or row["kind"] == "report"
+                if follow and item["chatDir"]["groupMember"].get("memberId") != author["memberId"]:
+                    raise ReviewError("Original author changed. Check this message.")
+                if automatic and ((not row["planned"] and action != "warn") or row["kind"] == "report"
                                   or timestamp(item["meta"]) < max(self.live[gid], time.time() - WINDOW)):
                     raise ReviewError("This message needs a manual check.")
+            if action == "warn":
+                await self.members.post_action(gid, author, "warn", row["kind"], case_id=case_id)
+                self.inbox.finish_post(row, "handled")
+                return
             results = await self.api.api_delete_member_chat_item(gid, ids)
             confirmed = {result["deletedChatItem"]["chatItem"]["meta"]["itemId"] for result in results
                          if result["deletedChatItem"]["chatInfo"]["groupInfo"]["groupId"] == gid}
             if confirmed != set(ids):
                 raise ReviewError("Removal was only partly confirmed. Check SimpleX before acting again.")
         except Exception as exc:
-            message = str(exc) if isinstance(exc, ReviewError) else "Removal unconfirmed. Check the group in SimpleX."
+            message = str(exc) if isinstance(exc, ReviewError) else "Action unconfirmed. Check the group in SimpleX."
             self.inbox.update(case_id, "pending", message)
             raise ReviewError(message) from exc
-        self.inbox.update(case_id, "automatic" if automatic else "removed")
-        if automatic and self.members and self.rules.get(gid)[0]["escalate"]:
-            await self.members.escalate(gid,author)
+        if automatic:
+            self.inbox.finish_post(row, "automatic")
+        else:
+            self.inbox.update(case_id, "removed")
+        # Confirm removal first. One explicit consequence replaces ordinary escalation.
+        if follow:
+            try:
+                await self.members.post_action(gid, author, follow, row["kind"], case_id=case_id)
+            except Exception:
+                detail = {"warn": "warning", "strike": "strike", "ban": "posting block"}[follow]
+                self.members.log(gid, row["mid"], row["author"], row["room"], "failed",
+                                 f"Message removed. Check the {detail} before retrying.")
+                await self.alert()
+        elif automatic and self.members and self.rules.get(gid)[0]["escalate"]:
+            await self.members.escalate(gid,author,case_id)

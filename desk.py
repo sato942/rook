@@ -7,6 +7,7 @@ import time
 
 from group_control import PENDING, digest, participant, text, valid
 from members import identity
+from name_protection import ProtectedNames, display
 from moderation import ACTIVE, ORDINARY, ROLE_LEVEL, ReviewError, full_delete, group_name, label, timestamp
 
 PAGE = 35
@@ -241,7 +242,7 @@ class Desk:
             await self.s.members.roster(gid)
             return [dict(groupId=gid,groupMemberId=m["id"],memberId=str(m["id"]),
                          localDisplayName=m["name"],memberRole=m["role"],memberStatus=m["status"],
-                         memberProfile=dict(fullName=m["name"],shortDescr=m.get("bio","")),
+                         memberProfile=dict(displayName=m["name"],fullName=m["name"],shortDescr=m.get("bio","")),
                          blockedByAdmin=m["blocked"],supportChat=m.get("support"))
                     for m in self.s.members.demo_rosters[gid]]
         raw = await self.api.api_list_members(gid)
@@ -258,7 +259,10 @@ class Desk:
 
     async def queue(self,info,view):
         rows=[]
-        for member in await self.members(info):
+        members = await self.members(info)
+        if view == "requests":
+            names = ProtectedNames(self.s.names.config(info["groupId"]), info, members)
+        for member in members:
             status=member["memberStatus"]
             thread=member.get("supportChat")
             if view=="requests" and status not in PENDING:
@@ -270,6 +274,8 @@ class Desk:
                 continue
             rows.append(dict(**participant(member),unread=(thread or {}).get("unread",0),
                              note=member.get("memberProfile",{}).get("shortDescr","")))
+            if view == "requests" and (warning := names.warning(display(member))):
+                rows[-1]["nameWarning"] = warning
         return {"rows":sorted(rows,key=lambda r:(-r["unread"],r["name"].casefold()))}
 
     def check_thread(self,info,m,direct):

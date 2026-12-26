@@ -3,11 +3,22 @@
 import time
 import json
 
-from moderation import ORDINARY, ReviewError, fingerprint, group_name, label
+from moderation import ACTIVE, BURST_SECONDS, ORDINARY, ReviewError, fingerprint, group_name, label
+from rules import DURATIONS, RULE_KEYS, post_duration
 
 
-DURATIONS = {300: "5 minutes", 3600: "1 hour", 86400: "1 day", 604800: "7 days", 0: "Permanent"}
 ACTIONS = {"warn", "strike", "undo", "unwarn", "resetSteps", "ban", "lift"}
+WARNINGS = {
+    "words": "Please avoid blocked words and phrases in this group.",
+    "sites": "Please only share links to sites allowed in this group.",
+    "lure": "Please avoid posting suspicious promotional links.",
+    "rate": "Please slow down. You’ve reached this group’s message limit.",
+    "new": "Please wait before sharing links or attachments as a new member.",
+    "media": "Please follow this group’s attachment rules.",
+    "flood": "Please avoid posting the same message repeatedly.",
+    "similar": "Please avoid repeating messages with small changes.",
+    "raid": "Please wait before sharing links or attachments during the current join surge.",
+}
 
 
 def identity(member):
@@ -45,6 +56,10 @@ class Members:
                 action TEXT, detail TEXT, stamp REAL
             );
         """)
+        if "case_id" not in {r["name"] for r in self.db.execute("PRAGMA table_info(member_history)")}:
+            self.db.execute("ALTER TABLE member_history ADD COLUMN case_id INTEGER")
+        if "name_block" not in {r["name"] for r in self.db.execute("PRAGMA table_info(moderation_members)")}:
+            self.db.execute("ALTER TABLE moderation_members ADD COLUMN name_block TEXT")
         # Existing counts predate timestamps. Start their expiry clock at migration.
         if "tracked" not in {r["name"] for r in self.db.execute("PRAGMA table_info(moderation_members)")}:
             self.db.execute("BEGIN")
@@ -63,11 +78,45 @@ class Members:
         return self.db.execute("SELECT * FROM moderation_members WHERE gid=? AND mid=?", (gid, mid)).fetchone()
 
     def history(self):
-        return [dict(r) for r in self.db.execute("SELECT * FROM member_history ORDER BY id DESC LIMIT 300")]
+        # Only standalone warnings need the details here. Removals have their own case card.
+        rows = self.db.execute("""SELECT h.*, c.matches FROM member_history h
+                                  LEFT JOIN cases c ON c.id=h.case_id AND c.gid=h.gid AND c.mid=h.mid AND c.status='handled'
+                                  ORDER BY h.id DESC LIMIT 300""")
+        return [dict(r, matches=json.loads(r["matches"] or "[]")) for r in rows]
+
+    def activity(self, cases):
+        """Fold confirmed automatic actions into cards, never into moderation targets."""
+        events = self.history()
+        groups = {}
+        visible = []
+        for case in cases:
+            if case["burst_id"] is None:
+                visible.append(case)
+            else:
+                groups.setdefault(case["burst_id"], []).append(case)
+        if not groups:
+            return visible, events
+        # A burst can outlive the 300 most recent standalone member events.
+        effects = {r["case_id"]: dict(r) for r in self.db.execute(
+            "SELECT case_id,action,detail FROM member_history WHERE case_id IS NOT NULL ORDER BY id")}
+        folded = set()
+        for posts in groups.values():
+            latest = posts[0]
+            if len(posts) == 1 and latest["copies"] == 1:
+                if latest["status"] != "handled":
+                    visible.append(latest)
+                continue
+            removed = sum(p["copies"] for p in posts if p["status"] == "automatic")
+            actions = [effects[p["id"]] for p in reversed(posts) if p["id"] in effects]
+            folded.update(p["id"] for p in posts)
+            burst = {"removed": removed, "total": sum(p["copies"] for p in posts), "effects": actions,
+                     "posts": [{k: p[k] for k in ("body", "copies", "matches", "status")} for p in reversed(posts)]}
+            visible.append(dict(latest, burst=burst))
+        return visible, [e for e in events if e["case_id"] not in folded]
 
     def stats(self):
         return [dict(r) for r in self.db.execute(
-            """SELECT gid,mid,name,room,strikes,warnings,until,revision,
+            """SELECT gid,mid,name,room,strikes,warnings,until,revision,name_block IS NOT NULL AS renameBlock,
             (SELECT count(*) FROM discipline d WHERE d.gid=m.gid AND d.mid=m.mid AND kind='step') AS steps
             FROM moderation_members m""")]
 
@@ -89,7 +138,7 @@ class Members:
         if data["op"]=="memberFile":
             history=[dict(r) for r in self.db.execute("""
                 SELECT stamp,action,detail FROM member_history WHERE gid=? AND mid=?
-                UNION ALL SELECT changed,status,reason FROM cases WHERE gid=? AND mid=?
+                UNION ALL SELECT changed,status,reason FROM cases WHERE gid=? AND mid=? AND status!='handled'
                 ORDER BY stamp DESC LIMIT 200""",(gid,mid,gid,mid))]
             return dict(current,history=history)
         if data.get("revision")!=current["revision"]:
@@ -142,17 +191,18 @@ class Members:
                            (not row or row["until"] is None))})
         return result
 
-    def log(self, gid, mid, name, room, action, detail=""):
-        self.db.execute("INSERT INTO member_history(gid,mid,name,room,action,detail,stamp) VALUES(?,?,?,?,?,?,?)",
-                        (gid, mid, name, room, action, detail, time.time()))
+    def log(self, gid, mid, name, room, action, detail="", *, case_id=None):
+        self.db.execute("INSERT INTO member_history(gid,mid,name,room,action,detail,stamp,case_id) VALUES(?,?,?,?,?,?,?,?)",
+                        (gid, mid, name, room, action, detail, time.time(), case_id))
 
     def external_change(self, gid, member):
         self.clear_block(gid,member["groupMemberId"],identity(member))
 
     def clear_block(self, gid, mid, key):
+        self.mod.cancel_rename(gid, mid)
         row = self.find(gid, mid)
         if row and row["until"] is not None and row["identity"] == key:
-            self.db.execute("UPDATE moderation_members SET until=NULL,revision=revision+1 WHERE gid=? AND mid=?",
+            self.db.execute("UPDATE moderation_members SET until=NULL,name_block=NULL,revision=revision+1 WHERE gid=? AND mid=?",
                             (gid, mid))
             self.log(gid, mid, row["name"], row["room"], "external", "Block changed in SimpleX.")
 
@@ -181,7 +231,15 @@ class Members:
                 self.db.execute("ROLLBACK")
                 raise
 
-    async def escalate(self,gid,author):
+    def reserve_notice(self, gid, mid, case_id):
+        """Reserve before sending. A timeout may still mean the group saw the warning."""
+        now = time.time()
+        result = self.db.execute("""UPDATE cases SET notice_at=? WHERE id=? AND gid=? AND mid=?
+            AND NOT EXISTS (SELECT 1 FROM cases WHERE gid=? AND mid=? AND notice_at>?)""",
+            (now, case_id, gid, mid, gid, mid, now - BURST_SECONDS))
+        return result.rowcount == 1
+
+    async def escalate(self,gid,author,case_id):
         mid=author["groupMemberId"]
         config,_=self.mod.rules.get(gid)
         row=self.find(gid,mid)
@@ -189,7 +247,7 @@ class Members:
             return
         count,last=self.db.execute("SELECT count(*),max(stamp) FROM discipline WHERE gid=? AND mid=? AND kind='step'",
                                    (gid,mid)).fetchone()
-        if last and time.time()-last<30:
+        if last and time.time()-last<BURST_SECONDS:
             return  # One burst can advance at most one step.
         name,room=label(author),self.mod.groups[gid]["name"]
         try:
@@ -203,18 +261,36 @@ class Members:
                 removed=await self.mod.api.api_remove_members(gid,[mid],False)
                 if not any(m["groupId"]==gid and m["groupMemberId"]==mid for m in removed):
                     raise ReviewError("Check member removal.")
-                self.log(gid,mid,name,room,"kick","Automatic escalation")
+                self.log(gid,mid,name,room,"kick","Automatic escalation",case_id=case_id)
             else:
-                await self.act(gid,dict(action="warn" if count==0 else "ban",mid=mid,identity=key,
+                applied = await self.act(gid,dict(action="warn" if count==0 else "ban",mid=mid,identity=key,
                     mention=mention(author),confirm=True,revision=row["revision"] if row else 0,
                     reason="Please follow the group rules. Further violations may restrict posting.",
-                    duration=config["ban_for"]))
+                    duration=config["ban_for"]), case_id=case_id)
+                if applied is False:
+                    return  # A suppressed warning must not advance escalation.
             self.mark(gid,mid,"step")
         except Exception:
             self.log(gid,mid,name,room,"failed","Escalation unconfirmed. Check the member in SimpleX.")
             await self.mod.alert()
 
-    async def act(self, gid, data, expired=False):
+    async def post_action(self, gid, author, action, kind, *, case_id=None):
+        rule = RULE_KEYS.get(kind, kind)
+        mid = author["groupMemberId"]
+        row = self.find(gid, mid)
+        if row and row["until"] is not None and row["identity"] == identity(author):
+            return  # Posts already in transit can still need removal after a block.
+
+        def verify(info, people, member):
+            if (member.get("blockedByAdmin") is not False or member.get("memberStatus") not in ACTIVE
+                    or rule in self.exemptions(gid, member)):
+                raise ReviewError("Member status changed.")
+        await self.act(gid, dict(action=action, mid=mid, identity=identity(author), confirm=True,
+                                 revision=row["revision"] if row else 0, mention=mention(author),
+                                 reason=WARNINGS[rule], duration=post_duration(self.mod.rules.get(gid)[0], kind)),
+                       verify=verify, case_id=case_id)
+
+    async def act(self, gid, data, expired=False, *, verify=None, rename_from=None, case_id=None):
         mid, action = data.get("mid"), data.get("action")
         if type(mid) is not int or action not in ACTIONS or data.get("confirm") is not True:
             raise ReviewError("Confirm a member action.")
@@ -231,18 +307,21 @@ class Members:
             key, name = member["identity"], member["name"]
             room = self.db.execute("SELECT room FROM cases WHERE gid=?", (gid,)).fetchone()[0]
         else:
-            member, chat = await self.mod.checked_author(gid, mid, action)
+            member, chat = await self.mod.checked_author(gid, mid, action, verify=verify)
             key, name = identity(member), label(member)
             room = group_name(chat["chatInfo"]["groupInfo"])
         if key != data.get("identity") or (row and key != row["identity"]):
             raise ReviewError("Membership changed. Refresh the group.")
         strikes, warnings, until = (row["strikes"], row["warnings"], row["until"]) if row else (0, 0, None)
+        name_block = row["name_block"] if row else None
         detail = ""
         def save():
             self.db.execute("""INSERT OR REPLACE INTO moderation_members
-                            (gid,mid,identity,name,room,strikes,warnings,until,revision) VALUES(?,?,?,?,?,?,?,?,?)""",
-                            (gid, mid, key, name, room, strikes, warnings, until, revision+1))
-            self.log(gid, mid, name, room, "expired" if expired else action, detail)
+                            (gid,mid,identity,name,room,strikes,warnings,until,revision,name_block) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                            (gid, mid, key, name, room, strikes, warnings, until, revision+1, name_block))
+            if action in ("ban", "lift"):
+                self.mod.cancel_rename(gid, mid)
+            self.log(gid, mid, name, room, "expired" if expired else action, detail, case_id=case_id)
 
         if action == "warn":
             reason = data.get("reason")
@@ -251,6 +330,8 @@ class Members:
             target = member["mention"] if self.demo else mention(member)
             if target != data.get("mention"):
                 raise ReviewError("The member name changed. Check the warning again.")
+            if case_id is not None and not self.reserve_notice(gid, mid, case_id):
+                return False
             text = f"{target} {reason.strip()}"
             if not self.demo:
                 sent = await self.mod.api.api_send_messages(["group", gid], [
@@ -269,6 +350,8 @@ class Members:
         elif action in ("strike", "undo"):
             if action == "undo" and strikes == 0:
                 raise ReviewError("No strikes to undo.")
+            if action == "strike" and case_id is not None and not self.reserve_notice(gid, mid, case_id):
+                return False
             strikes += 1 if action == "strike" else -1
             detail = f"{strikes} active"
         else:
@@ -282,11 +365,15 @@ class Members:
                 if until is not None or member.get("blockedByAdmin") or member.get("external"):
                     raise ReviewError("Already blocked. Check SimpleX.")
                 until = time.time() + duration if duration else 0
-                detail = DURATIONS[duration]
+                name_block = rename_from
+                detail = "Until renamed" if name_block else DURATIONS[duration]
             elif until is None:
                 raise ReviewError("Rook has no active ban for this member.")
             else:
                 until = None
+                if name_block and verify:
+                    detail = "Name changed"
+                name_block = None
             if not self.demo and (blocking or member.get("blockedByAdmin") is True):
                 await self.mod.api.api_block_members_for_all(gid, [mid], blocking)
                 # The SDK acknowledged the block. Persist its expiry before a second network call.
@@ -306,6 +393,8 @@ class Members:
             self.retry.pop((gid, mid), None)
         if action in ("warn","strike"):
             self.mark(gid,mid,action)
+            if case_id is not None:
+                self.db.execute("UPDATE cases SET notice_at=? WHERE id=?", (time.time(), case_id))
         if action in ("undo","unwarn"):
             self.db.execute("""DELETE FROM discipline WHERE id=(
                 SELECT max(id) FROM discipline WHERE gid=? AND mid=? AND kind=?)""",

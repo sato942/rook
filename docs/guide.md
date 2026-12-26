@@ -88,29 +88,89 @@ Rook matches a complete command in a fresh group text message. It ignores privat
 
 ## Rules
 
-Choose a group, then one rule. **Review** puts matches in your inbox. **Remove in Live** requests automatic removal of new matches when Live is enabled. Preview cases never get removed automatically.
+Choose a group and open a rule. **Off** ignores that check. **Review** sends matches to the Inbox. **Test rules** shows the planned action without sending anything. Preview cases never get removed automatically.
+
+Post rules use the same [actions](#actions). Choose **Remove + Block** to reveal the duration. Checks in the same panel share that duration. Different panels can use different durations. Reports from members always require a human decision.
 
 | Rule | What it checks |
 | --- | --- |
-| Blocked words | Whole words or phrases in text, captions and filenames. Ignores case. |
-| Domains | Allowed and blocked domains include subdomains. Blocks take priority. **Allow only** flags other domains too. |
-| Message limit | Posts over the limit per member in a sliding time window. Set messages to 0 to turn off. |
-| New members | Links or attachments during the first hours after Rook sees a join. Set hours to 0 to turn off. |
-| Images & files | Images and other attachments, including video and voice. Choose file extensions and a size limit. **View preview** opens a thumbnail if available. Rook does not download files or analyze their contents. |
-| Repeated links | Four identical HTTP or HTTPS link posts from one member in 30 seconds. Defaults to removal in Live. |
-| Similar messages | Review the third near-duplicate from one member in a minute. Checks at least 20 normalized characters, comparing up to 10 recent posts. |
-| Raid protection | A configurable number of distinct joins within a minute triggers extra checks for 10 minutes. Review or remove recent arrivals’ links and attachments. |
+| Blocked words | Whole words or phrases in text, captions and filenames. Ignores case. [Disguised spellings](#disguised-spellings) go to review by default. |
+| Links & domains | Set separate actions for blocked sites and links with common scam phrases. Lists include subdomains. **Restrict all other sites** also flags unlisted domains. |
+| Message limit | Choose an action, then set the number of messages and seconds. Rook counts each member separately. |
+| New members | Restrict links, attachments or both during the first hours after Rook sees a join. |
+| [Name protection](#name-protection) | Staff names and names you reserve. Lookalikes go to review by default. |
+| Images & files | Set actions for images, other attachments and files matching a restricted extension or size. **File type & size limits** contains the optional limits. Rook checks metadata without downloading files. |
+| Repeated posts | Four identical posts from one member in 30 seconds. Rook also checks each additional copy while four remain in that window. Links default to removal in Live. Text without a link requires 20 characters and defaults to review. |
+| Similar messages | Check the third and subsequent near-duplicates from one member in a minute. Rook compares up to 10 recent posts with at least 20 normalized characters. The action applies to the newest post. |
+| Raid protection | A surge of joins in one minute starts 10 minutes of checks on links and attachments from members who joined in the last 10 minutes. |
 | Escalation & expiry | Optional warning, timed posting ban and repeat ban or Admin removal. Choose 0 days to keep counts indefinitely. |
 
 **Presets & copy** previews the changes before applying them. Relaxed, Balanced and Strict change limits, new member restrictions, repeats and raid handling. They preserve your lists, file settings and escalation. Custom keeps the current rules for editing. Copying from another group replaces all moderation rules, including escalation and expiry. It leaves member records and replies separate. **What will Rook do?** explains active filters.
 
-Only confirmed automatic removals advance escalation, at most once per member every 30 seconds. The first step warns publicly. The next bans posting temporarily. Subsequent offenses repeat the ban unless you select removal, which requires Admin. Manual strikes and reports never advance these steps. Age limits expire each warning, strike and step separately, even in Preview. Older counts without timestamps start aging at upgrade. Expiring a count does not erase a sent warning or lift a ban.
+### Several messages at once
 
-Custom rules run first. If several match, removal takes priority over review. Approved domains skip the built-in link checks only. Saving rules or changing mode resets the rate and repetition counters.
+Rook issues **one automatic warning or strike per member per group every 30 seconds**. They share the same limit. A new match during those 30 seconds does not restart the timer. Rook still removes every message selected for removal and can block posting immediately. A **Warn** rule alone leaves messages in place. Manual actions stay independent.
+
+For example, ten posts matching **Remove + Strike** in a few seconds appear in **Activity** as **10 messages removed · 1 strike**. Open **Details** for the messages and matched rules. Only confirmed actions count. If a warning times out, Rook waits the same 30 seconds before trying another warning or strike because the first one may have reached the group.
+
+**Escalation** advances at most once every 30 seconds on confirmed automatic **Remove** actions. The first step warns publicly. The next blocks posting temporarily. Subsequent offenses repeat the block unless you select member removal, which requires Admin. A skipped warning does not advance escalation. Combined actions such as **Remove + Warn**, strikes and reports never advance these steps.
+
+Age limits expire each warning, strike and step separately, even in Preview. Older counts without timestamps start aging at upgrade. Expiring a count does not erase a sent warning or lift a ban.
+
+### When rules overlap
+
+Rook checks all applicable post rules together and chooses one action per message. From strongest to weakest, the order is **Remove + Block**, **Remove + Strike**, **Remove + Warn**, **Remove**, **Warn**, then **Review**. The longer block wins a tie. **Until lifted** outranks every timed block. With the same action and duration, a repeated-post match keeps the copies together. Other ties keep the first matching rule.
+
+In **Inbox** or **Activity**, open the rule count to see the winning rule first and every other match below it. The details show the rules at the time of the match. The status on the card shows what actually happened. Confirmed combined actions share one card. An unconfirmed follow-up has its own warning in **Activity**. In **Test rules**, the result shows the latest match in your sample.
+
+Allowed domains skip link spam checks. Saving rules or changing mode resets the rate and repetition counters.
+
+### Disguised spellings
+
+Under **Blocked words** and **Name protection**, choose separate actions for **Exact match** and **Disguised spelling**. Each group has its own settings. If you used **Enforce** before, its previous action is selected for you. You can change either action independently.
+
+For example, Rook can recognize `T.4.v.r.0.$` as `Tavros`. It checks common symbols, digits, styling, invisible characters and inserted separators. It treats lookalike letters from other alphabets, accents and extra repeated letters as uncertain. Added numbers or titles such as `Tavros123` and `Tavros Official` are clues for names only. Short or ambiguous spellings can be skipped or sent to review to avoid mistakes.
+
+Uncertain disguises go to review whenever that check is enabled.
+
+### Actions
+
+| Action | What happens in Live |
+| --- | --- |
+| Off | Ignore this kind of match. |
+| Review | Send the match to the Inbox. This is the default for disguised spellings. |
+| Warn | Post a public reminder about the matching rule. The message stays. |
+| Remove | Remove the message. |
+| Remove + Warn | Remove the message, then warn publicly. |
+| Remove + Strike | Remove the message, then add a private strike. |
+| Remove + Block | Remove the message, then restrict posting for the selected duration. |
+| Block posting | Restrict posting for a name conflict. |
+| Warn then block | Give the member time to rename before blocking posts. |
+| Remove member | Remove the member for a name conflict. Keep past messages. Requires Admin. |
+
+Preview never acts on a match. Use **Test rules** to see the result without sending anything. For combined actions, Rook waits for SimpleX to confirm removal before the second step. If that step fails, check **Activity** before retrying.
+
+### Name protection
+
+Open **Rules → Name protection** for one group. Rook protects the current display names of owners, admins and moderators by default, including its own when it holds one of these roles. Staff are exempt. Add other names such as `Support` on separate lines. To turn protection off, clear the list and uncheck **Protect staff names**.
+
+Use **Test rules → Member name** to try a spelling as a new member. Nothing is sent or saved. Rook checks the SimpleX profile name. It ignores private nicknames and suffixes added by your client.
+
+- **Preview** sends matches to the Inbox. Join requests show a warning before approval.
+- **Live** defaults to blocking posts for new exact matches on join or rename until the member chooses an acceptable name. Warnings and blocks require Moderator. Removal requires Admin.
+- **Lookalikes** use your [disguised spelling setting](#disguised-spellings). A similar name alone cannot prove identity.
+
+Rook checks existing members on connection, refresh and rule changes, and checks again every five minutes. These checks and switching to Live never trigger retroactive penalties. Rook cannot force anyone to rename their profile.
+
+**Warn then block** gives the member 10 minutes by default. A public warning starts the clock. If the 30-second limit prevents a warning, the name goes to **Inbox** for review and no deadline starts. Find an active deadline in **Inbox** and choose **Cancel block** to stop it. Rook checks the name and membership again before blocking. Changing the name rule, leaving Live or restarting cancels pending deadlines.
+
+**Until renamed** lets Rook lift its own name block when it verifies an acceptable new name. Fixed durations and **Until lifted** work independently of name changes. Automatic unblocking requires Live. Existing manual blocks and blocks changed by another moderator stay separate. Change a member’s posting access manually under **Members**.
+
+Choose **Review → View profile** to check the person. **Allow this name** applies to that membership and spelling in this group. Revoke it under **Name protection → Allowed names**. **Dismiss** closes just this review.
 
 ## Inbox and Members
 
-- **Inbox** also collects member reports, repeated long text and links with common scam phrases. Reports target the quoted post. **Keep** closes a case locally. For linked reports, choose the archive audience or close just the review. Reopen it from **Activity**. **Remove** requires Live and confirmation.
+- **Inbox** collects flagged posts and member reports. Reports target the quoted post. **Keep** closes a case locally. For linked reports, choose the archive audience or close just the review. Reopen it from **Activity**. Manual removal requires Live and confirmation.
 - **Members** opens a searchable list. You can also click an author in the inbox. **Warn in group** sends a public mention. **Add strike** is a private record you can undo. Strikes never trigger a ban automatically.
 - **Member history** shows recent actions and reviews. **Private notes** stay on this computer. **Trust this member** skips only the selected rules for this membership. Reports are always checked. You can forgive a warning, undo the last strike, reset escalation or lift a Rook ban in Live. Removing a member or a post cannot be undone.
 - **Ban posts** hides posts from the group for 5 minutes, 1 hour, 1 day, 7 days or until lifted. The person stays in the group. Rook uses [SimpleX group blocking](https://simplex.chat/docs/guide/secret-groups.html#blocking-members). It does not prevent rejoining.
@@ -121,7 +181,7 @@ Custom rules run first. If several match, removal takes priority over review. Ap
 
 Protect the entire `state/` directory. It contains Rook’s SimpleX identity, keys, contacts and chat databases alongside the inbox. Back it up while Rook is stopped. Deleting it loses the bot identity. No custom database passphrase is configured. Use a trusted, single-user computer with access controls.
 
-Rook keeps inbox entries for seven days after their last change and member activity for seven days. Activity shows up to 300 recent member actions. Join times expire after 30 days. Rules, saved commands, notes, trusted-member exceptions and ban timers persist. Warning and strike counts persist until forgiven or expired. SimpleX manages its own chat databases separately.
+Rook keeps inbox entries for seven days after their last change and member activity for seven days. Activity shows up to 300 recent member actions. Join times expire after 30 days. Rules, saved commands, notes, name and trust exceptions and ban timers persist. Rook retains a fingerprint of each current name conflict to avoid repeated actions. Warning and strike counts persist until forgiven or expired. SimpleX manages its own chat databases separately.
 
 The browser loads local assets. Links in flagged messages are displayed as text. The server checks the host, origin and session token for changes. Other software or users on this computer can still reach the interface. Keep it on loopback. Never expose the port through a proxy, public tunnel or port forward.
 

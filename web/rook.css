@@ -137,6 +137,7 @@ h1 {font-size:32px;letter-spacing:-1.1px;font-weight:700;line-height:1.22;overfl
 .choosePrompt {color:var(--detail);font-size:16px}
 .minRole {color:var(--muted);font-size:13px}
 .more summary {font-size:15px;font-weight:600;color:var(--detail);padding:10px 0}
+.fields details:not([open]) > :not(summary) {display:none}
 .more[open]>summary {color:var(--accent)}
 .prefHeading {margin-top:8px}
 .more .prefHeading {margin:14px 0 10px;font-size:14px;color:var(--muted)}
@@ -186,8 +187,8 @@ article,.empty {background:var(--surface);border:1px solid var(--line);border-ra
 .badge,.result{font-size:12.5px;line-height:20px;font-weight:600;gap:6px;flex-shrink:0}
 .badge {margin-left:auto;border-radius:6px;padding:3px 9px}
 .badge svg,.result svg {width:15px;height:15px}
-.flood,.repeat,.similar,.raid {color:var(--amber);background:var(--amber-bg)}
-.report {color:var(--red);background:var(--red-bg)}
+.flood,.repeat,.similar,.raid,.lookalike {color:var(--amber);background:var(--amber-bg)}
+.reserved,.report {color:var(--red);background:var(--red-bg)}
 .link {color:var(--accent);background:var(--tint)}
 .result {margin-left:auto;color:var(--accent)}
 .result.removed,.result.automatic {color:var(--red)}
@@ -201,6 +202,21 @@ time {font-size:13px;white-space:nowrap;color:var(--muted);margin-left:3px;min-w
 .actions .plain {margin-left:-9px;padding:0 8px;color:var(--detail);font-size:13px;font-weight:550;gap:5px}
 [aria-expanded=true] svg {transform:rotate(180deg)}
 .note, #warning {font-size:14px;line-height:1.52;padding:12px 15px;margin:0 0 13px;background:var(--subtle);color:var(--detail);border-radius:9px;overflow-wrap:anywhere;white-space:pre-wrap}
+.ruleWinner,.ruleMatch {display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 14px;color:var(--ink)}
+.ruleWinner {margin-bottom:3px;font-weight:600}
+.ruleWinner strong {color:var(--accent)}
+.alsoMatched,.matchConfirmation {border-top:1px solid var(--edge);margin-top:10px;padding-top:9px;font-size:13px}
+.ruleMatch {margin-top:6px;font-weight:550}
+.matchReason {font-size:13px}
+.log .note,.log .actions {margin-top:12px}
+.burst time {margin-left:auto}
+.burst .actions {margin-top:12px;gap:12px}
+.burst .actions strong {min-width:0;font-size:15px;font-weight:600;line-height:1.5}
+.burst .actions .plain {flex-shrink:0;margin:0;padding:0;color:var(--accent)}
+.burst .note {margin:12px 0 0}
+.burstGroup+.burstGroup {margin-top:14px;padding-top:14px;border-top:1px solid var(--edge)}
+.burstPosts {margin-top:9px;line-height:1.5;max-height:calc(7.5em + 16px);overflow:auto;color:var(--ink)}
+.burstPosts>div+div {margin-top:4px}
 .warn, #warning {color:var(--amber);background:var(--amber-bg)}
 #access {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:15px;background:var(--amber-bg);color:var(--amber);font-size:14px;line-height:1.5;border-radius:12px;padding:12px 15px;overflow-wrap:anywhere}
 #access button {flex-shrink:0;background:transparent;border-color:currentColor;min-height:34px;padding:0 11px;font-size:13px}
@@ -329,7 +345,7 @@ input {min-width:0;flex:1;padding:8px;border-radius:7px;background:var(--subtle)
 .author {min-height:0;padding:0;gap:2px;background:none;border:0;max-width:100%;justify-content:start}
 .author svg {color:var(--muted);width:14px;height:14px}
 .author:hover {background:transparent;color:var(--accent)}
-.words,.site,.rate {background:var(--amber-bg);color:var(--amber)}
+.words,.disguised,.site,.rate {background:var(--amber-bg);color:var(--amber)}
 .new,.media {background:var(--tint);color:var(--accent)}
 .toolhead,.row,.line,.tick,.split,.log .meta {display:flex;align-items:center;gap:12px}
 .toolhead,.line {justify-content:space-between}
@@ -360,6 +376,9 @@ input::placeholder,textarea::placeholder {color:var(--muted);opacity:1}
 .tick {font-size:14px;padding:7px 0;cursor:pointer}
 .tick input {width:18px;height:18px;flex:0 0 18px;margin:0;cursor:pointer}
 .split>* {flex:1;min-width:0}
+.matchFields {display:flex;flex-wrap:wrap;gap:0 12px}
+.matchFields .field {flex:1 1 157px;margin:5px 0 10px}
+.matchFields .field select {text-overflow:ellipsis}
 .log strong {min-width:0;overflow-wrap:anywhere}
 .log time {margin-left:auto}
 .log p {margin-top:7px;color:var(--muted);font-size:14px}

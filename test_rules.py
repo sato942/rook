@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 from app import Rook, simulate
 from moderation import REQUIRED_ROLES, ReviewError, role_issue
-from rules import validate
+from rules import Rules, validate
 from test_rook import message
 
 
@@ -23,6 +23,34 @@ class RuleTests(unittest.IsolatedAsyncioTestCase):
             await self.check(c, text, "Review")
         for text in ["badge", "xy", "aab"]:
             await self.check(c, text, "Allow")
+
+    async def test_disguise_modes_and_whole_words(self):
+        c = dict(words=["Tavros", "free gift", "Ann", "Rook"], words_action="remove")
+        for mode, expected in [("off", "Allow"), ("review", "Review"), ("enforce", "Remove in Live")]:
+            rules = dict(c, word_disguises=mode)
+            await self.check(rules, "TAVROS!", "Remove in Live")
+            for sample in ("T.4.v.r.0.$", "T@vr0$", "T a v r o s", "T\u200bavros", "Ｔａｖｒｏｓ",
+                           "T_a_v_r_o_s", "R00k", "fr33 g!ft", "fr33 gift"):
+                with self.subTest(mode=mode, sample=sample):
+                    await self.check(rules, "Try " + sample + " now", expected)
+            await self.check(rules, "T.4.v.r.0.$.pdf", expected, kind="file")
+            for sample in ("Tаvros", "Távros", "Tavvvros", "T🔥avros", "ᴛᴀᴠʀᴏꜱ", "T\u20e3avros"):
+                await self.check(rules, sample, "Allow" if mode == "off" else "Review")
+            for sample in ("Joanne", "Rok", "Brook", "visit Tavro Springs", "rookery", "Tavros123"):
+                await self.check(rules, sample, "Allow")
+        await self.check(dict(c, words_action="review", word_disguises="enforce"), "T@vr0$", "Review")
+
+    async def test_ambiguous_matches_and_combined_disguises(self):
+        rules = dict(words=["hello", "goat", "spam", "cat", "شراء الآن"],
+                     word_disguises="enforce", words_action="remove")
+        for sample in ("he11o", "go at", "c@t", "شـراء الآن", "ѕ.p.4.m"):
+            await self.check(rules, sample, "Review")
+        for sample in ("$p@m", "s.p.4.m", "s\u200bp@M"):
+            await self.check(rules, sample, "Remove in Live")
+        await self.check(rules, "spammer", "Allow")
+        for key in ("word_disguises", "name_disguises"):
+            with self.assertRaises(ReviewError):
+                validate({key: "always"})
 
     async def test_domain_boundaries_and_precedence(self):
         c = {"allowed":["trusted.example"], "blocked":["ads.trusted.example","banned.example"],
@@ -57,6 +85,79 @@ class RuleTests(unittest.IsolatedAsyncioTestCase):
         await self.check(c, "a.jpg", "Remove in Live", new=True,kind="image")
         await self.check(c, "a.jpg", "Allow", kind="image")
 
+    async def test_post_action_matrix(self):
+        link = "https://garden.example"
+        examples = [
+            ("sites_action", "sites", dict(blocked=["garden.example"]), link, {}),
+            ("lure_action", "sites", {}, "Claim your prize " + link, {}),
+            ("rate_action", "rate", dict(limit=2), "Hi", dict(count=3)),
+            ("new_action", "new", dict(hours=2), link, dict(new=True)),
+            ("images", "media", {}, "photo.jpg", dict(kind="image")),
+            ("files", "media", {}, "document.pdf", dict(kind="file")),
+            ("file_action", "media", dict(extensions=["exe"]), "app.exe", dict(kind="file")),
+            ("file_action", "media", dict(max_mb=10), "app.zip", dict(kind="file", mb=11)),
+            ("flood", "flood", {}, link, dict(count=4)),
+            ("repeat_action", "flood", {}, "This is a long repeated message.", dict(count=4)),
+            ("similar_action", "similar", {}, "Please look at my new garden plants", dict(count=3, variations=True)),
+            ("raid_action", "raid", dict(raid=3), link, dict(surge=True)),
+        ]
+        for key, section, settings, sample, extra in examples:
+            for action, result in (("off", "Allow"), ("review", "Review"), ("warn", "Warn in Live"),
+                                   ("remove", "Remove in Live"), ("remove_warn", "Remove + Warn in Live"),
+                                   ("remove_strike", "Remove + Strike in Live"),
+                                   ("remove_block", "Remove + Block in Live · for 5 minutes")):
+                with self.subTest(rule=key, action=action):
+                    config = {**settings, key:action, section+"_block_for":300}
+                    await self.check(config, sample, result, **extra)
+
+    async def test_old_settings_and_invalid_actions(self):
+        old = validate({"similar":True, "images":"allow", "files":"allow"})
+        self.assertEqual((old["similar_action"], old["images"], old["files"]), ("review","off","off"))
+        self.assertEqual(validate({"similar":False})["similar_action"], "off")
+        for config in (dict(rate_block_for=-1), dict(media_block_for=0.1), dict(raid_action="kick"),
+                       dict(extensions=["zip"], file_action="warn_ban"), dict(flood="enforce")):
+            with self.assertRaises(ReviewError):
+                validate(config)
+        await self.check(dict(allowed=["garden.example"], lure_action="remove_warn"),
+                         "Free gift https://garden.example", "Allow")
+        await self.check(dict(only=True, allowed=["different.example"], sites_action="warn"),
+                         "https://garden.example", "Warn in Live")
+
+    async def test_all_post_rules_compete_across_previous_boundaries(self):
+        config = dict(words=["gift"], words_action="review", blocked=["garden.example"],
+                      sites_action="warn", limit=2, rate_action="remove", hours=1, new_action="review",
+                      raid=2, raid_action="remove_warn", lure_action="remove_strike", flood="remove_block")
+        sample = dict(kind="text", text="Free gift https://garden.example", count=4, new=True, surge=True)
+        result = await simulate(config, sample)
+        self.assertEqual(result["action"], "Remove + Block in Live · for 1 hour")
+        self.assertEqual([m["rule"] for m in result["matches"]],
+                         ["Repeated links", "Suspicious links", "Raid protection", "Message limit",
+                          "Domain rule", "Blocked words", "New members"])
+        await self.check(dict(config, flood="off"), sample["text"], "Remove + Strike in Live", count=4)
+        await self.check(dict(words=["garden"], similar_action="remove_warn"),
+                         "Visit my community garden this afternoon", "Remove + Warn in Live",
+                         count=3, variations=True)
+
+    async def test_exact_and_disguised_phrases_compete_without_reclassifying_literals(self):
+        config = dict(words=["offer", "tavros"], words_action="remove", word_disguises="remove_strike")
+        result = await simulate(config, dict(kind="text", text="Offer T@vr0$"))
+        self.assertEqual(result["action"], "Remove + Strike in Live")
+        self.assertEqual([m["rule"] for m in result["matches"]], ["Disguised spelling", "Blocked words"])
+        await self.check(config, "Offer tavros", "Remove in Live")
+        await self.check(config, "Offer Tаvros", "Remove in Live")  # Cyrillic а is uncertain.
+
+    async def test_longest_block_wins_in_either_order_including_until_lifted(self):
+        config = dict(words=["gift"], words_action="remove_block", lure_action="remove_block")
+        for first, second, winner, duration in (
+                (300, 86400, "Suspicious links", "for 1 day"),
+                (604800, 3600, "Blocked words", "for 7 days"),
+                (0, 604800, "Blocked words", "until lifted"),
+                (86400, 0, "Suspicious links", "until lifted")):
+            result = await simulate(dict(config, word_block_for=first, sites_block_for=second),
+                                    dict(kind="text", text="Free gift https://garden.example"))
+            self.assertEqual(result["action"], "Remove + Block in Live · " + duration)
+            self.assertEqual(result["matches"][0]["rule"], winner)
+
 
 class Connected(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -69,6 +170,8 @@ class Connected(unittest.IsolatedAsyncioTestCase):
         self.api = self.mod.api = AsyncMock()
         self.rook.mode = "preview"
         self.group = message(1)["chatInfo"]["groupInfo"]
+        self.group["membership"].update(groupId=12, groupMemberId=1, memberId="self",
+                                        memberProfile={"displayName": "Rook"})
         self.member = dict(message(1)["chatItem"]["chatDir"]["groupMember"],
                            memberId="stable", blockedByAdmin=False, memberStatus="connected")
         self.api.api_list_members.return_value = [self.member]
@@ -87,6 +190,342 @@ class Connected(unittest.IsolatedAsyncioTestCase):
     def arm(self):
         with patch("moderation.time.time", return_value=time.time()-1):
             self.mod.arm(12)
+
+    async def test_legacy_switch_and_group_policy_reload(self):
+        db = self.mod.inbox.db
+        db.execute("""INSERT INTO policies VALUES (12,'{"lookalikes":false}',3)""")
+        rules = Rules(db)
+        c, revision = rules.get(12)
+        self.assertEqual((c["name_disguises"], c["word_disguises"], revision), ("off", "review", 3))
+        self.assertNotIn("lookalikes", c)
+        rules.save(12, dict(c, word_disguises="enforce"), revision)
+        self.assertEqual(Rules(db).get(12)[0]["word_disguises"], "review")
+        db.execute("""INSERT INTO policies VALUES (14,'{"name_action":"warn","name_disguises":"enforce",
+                        "words_action":"remove","word_disguises":"enforce"}',5)""")
+        migrated, version = Rules(db).get(14)
+        self.assertEqual((migrated["name_disguises"], migrated["word_disguises"], version), ("warn", "remove", 5))
+        self.assertEqual(Rules(db).get(13)[0]["name_disguises"], "review")
+
+    async def test_disguised_caption_trust_and_filename_priority(self):
+        rules = self.mod.rules
+        rules.save(12, dict(words=["tavros"], words_action="remove"), 0)
+        item = message(1, "T@vr0$")["chatItem"]
+        item["content"]["msgContent"]["type"] = "image"
+        item["file"] = dict(fileName="ordinary.jpg")
+        hits, _ = rules.check(12, 31, item, 0, 0)
+        self.assertEqual((hits[0].kind, hits[0].action), ("disguised", "review"))
+        self.assertIn("tavros", hits[0].reason)
+        self.assertFalse(rules.check(12, 31, item, 0, 0, skips={"words"})[0])
+        self.assertFalse(rules.check(22, 31, item, 0, 0)[0])
+        item["file"]["fileName"] = "Tavros.jpg"
+        self.assertEqual(rules.check(12, 31, item, 0, 0)[0][0].action, "remove")
+
+    async def matched_post(self, number, text, *, media=None, name="", age=0):
+        entry = message(number, text, age=age)
+        item = entry["chatItem"]
+        item["chatDir"]["groupMember"] = self.member.copy()
+        if media:
+            item["content"]["msgContent"]["type"] = media
+            item["file"] = dict(fileName=name, fileId=number, fileSize=100)
+        self.chat["chatItems"].append(item)
+        async def remove(gid, ids):
+            originals = {i["meta"]["itemId"]:i for i in self.chat["chatItems"]}
+            return [dict(deletedChatItem=dict(chatInfo=self.chat["chatInfo"], chatItem=originals[i])) for i in ids]
+        self.api.api_delete_member_chat_item.side_effect = remove
+        await self.mod.ingest(entry)
+
+    async def test_repeated_text_strikes_once_per_burst(self):
+        self.mod.rules.save(12, dict(repeat_action="remove_strike", escalate=True), 0)
+        self.arm()
+        for i in range(1, 11):
+            await self.matched_post(i, "The same repeated text from this user.")
+        batches = [c.args[1] for c in self.api.api_delete_member_chat_item.await_args_list]
+        self.assertEqual(batches, [[1,2,3,4], [5], [6], [7], [8], [9], [10]])
+        card, = self.rook.state()["cases"]
+        self.assertEqual(card["burst"]["removed"], 10)
+        self.assertEqual(self.rook.members.stats()[0]["strikes"], 1)
+        self.api.api_send_messages.assert_not_awaited()
+
+    async def test_repeated_link_consolidates_prior_review(self):
+        self.mod.rules.save(12, dict(flood="remove_warn", lure_action="review"), 0)
+        self.arm()
+        for i in range(1, 5):
+            await self.matched_post(i, "Free gift https://garden.example")
+        case, = self.mod.inbox.list()
+        self.assertEqual((case["kind"], case["status"], case["copies"]), ("flood", "automatic", 4))
+        self.api.api_delete_member_chat_item.assert_awaited_once_with(12, [1, 2, 3, 4])
+        self.api.api_send_messages.assert_awaited_once()
+        self.assertIn("repeatedly", str(self.api.api_send_messages.await_args))
+
+    async def test_repeat_wins_and_merges_reviews_without_double_strikes(self):
+        self.mod.rules.save(12, dict(words=["garden"], words_action="review", limit=2,
+                                     rate_action="review", flood="remove_strike", escalate=True), 0)
+        self.arm()
+        for i in range(1, 5):
+            await self.matched_post(i, "Visit the garden https://garden.example")
+        case, = self.mod.inbox.list()
+        self.assertEqual((case["status"], case["copies"]), ("automatic", 4))
+        self.assertEqual([m["rule"] for m in case["matches"]], ["Repeated links", "Blocked words", "Message limit"])
+        await self.mod.ingest(dict(chatInfo=self.chat["chatInfo"], chatItem=self.chat["chatItems"][-1]))
+        self.api.api_delete_member_chat_item.assert_awaited_once_with(12, [1, 2, 3, 4])
+        stats, = self.rook.members.stats()
+        self.assertEqual((stats["strikes"], stats["warnings"], stats["steps"]), (1, 0, 0))
+        self.api.api_send_messages.assert_not_awaited()
+
+    async def test_stronger_single_post_rule_never_punishes_earlier_copies(self):
+        self.mod.rules.save(12, dict(limit=3, rate_action="remove_strike", flood="remove_warn"), 0)
+        self.arm()
+        for i in range(1, 5):
+            await self.matched_post(i, "https://garden.example")
+        self.api.api_delete_member_chat_item.assert_awaited_once_with(12, [4])
+        case, = self.mod.inbox.list()
+        self.assertEqual([m["rule"] for m in case["matches"]], ["Message limit", "Repeated links"])
+        self.api.api_send_messages.assert_not_awaited()
+
+    async def test_longer_block_is_applied_once_and_history_survives_edits(self):
+        self.mod.rules.save(12, dict(words=["gift"], words_action="remove_block", word_block_for=300,
+                                     lure_action="remove_block", sites_block_for=86400, escalate=True), 0)
+        self.arm()
+        await self.matched_post(1, "Free gift https://garden.example")
+        self.api.api_delete_member_chat_item.assert_awaited_once_with(12, [1])
+        self.api.api_block_members_for_all.assert_awaited_once_with(12, [31], True)
+        stats, = self.rook.members.stats()
+        self.assertAlmostEqual(stats["until"] - time.time(), 86400, delta=5)
+        self.assertEqual((stats["steps"], stats["strikes"], stats["warnings"]), (0, 0, 0))
+        self.mod.rules.save(12, {}, 1)
+        case, = self.rook.state()["cases"]
+        event, = self.rook.members.history()
+        self.assertEqual((event["case_id"], event["action"]), (case["id"], "ban"))
+        self.assertEqual([(m["rule"], m["action"]) for m in case["matches"]],
+                         [("Suspicious links", "Remove + Block · 1 day"), ("Blocked words", "Remove + Block · 5 minutes")])
+
+    async def test_warning_only_shows_matches_once_in_activity(self):
+        self.mod.rules.save(12, dict(words=["gift"], words_action="review", lure_action="warn"), 0)
+        self.arm()
+        await self.matched_post(1, "Free gift https://garden.example")
+        self.assertFalse(self.mod.inbox.list())
+        event, = self.rook.members.history()
+        self.assertEqual([m["rule"] for m in event["matches"]], ["Suspicious links", "Blocked words"])
+        self.api.api_send_messages.assert_awaited_once()
+        self.api.api_delete_member_chat_item.assert_not_awaited()
+
+    async def test_overlapping_media_actions_use_one_consequence_and_correct_timer(self):
+        self.mod.rules.save(12, dict(files="remove_warn", extensions=["exe"], file_action="remove_block",
+                                     media_block_for=86400, limit=1, rate_action="remove_strike",
+                                     rate_block_for=300, escalate=True), 0)
+        self.arm()
+        await self.matched_post(1, "hello")
+        await self.matched_post(2, "", media="file", name="tool.exe")
+        self.api.api_delete_member_chat_item.assert_awaited_once_with(12, [2])
+        self.api.api_block_members_for_all.assert_awaited_once_with(12, [31], True)
+        stats, = self.rook.members.stats()
+        self.assertAlmostEqual(stats["until"] - time.time(), 86400, delta=5)
+        self.assertEqual((stats["steps"], stats["strikes"], stats["warnings"]), (0, 0, 0))
+        self.api.api_send_messages.assert_not_awaited()
+
+    async def test_rate_warning_and_role_specific_exemptions(self):
+        self.mod.rules.save(12, dict(limit=1, rate_action="warn", sites_action="remove_block",
+                                     blocked=["garden.example"]), 0)
+        user, = await self.rook.members.roster(12)
+        await self.rook.members.file(12, dict(op="memberSave", mid=31, identity=user["identity"],
+                                             skips=["sites"], revision=0))
+        self.arm()
+        await self.matched_post(1, "https://garden.example")
+        await self.matched_post(2, "second")
+        self.api.api_send_messages.assert_awaited_once()
+        self.assertIn("message limit", str(self.api.api_send_messages.await_args))
+        self.api.api_delete_member_chat_item.assert_not_awaited()
+        self.api.api_block_members_for_all.assert_not_awaited()
+
+    async def test_disabled_raid_does_not_start_or_leave_a_surge(self):
+        now = time.time()
+        self.mod.rules.save(12, dict(raid=2), 0)
+        for mid in (22, 23):
+            self.mod.rules.joined(12, mid, now, now)
+        self.assertIn(12, self.mod.rules.raids)
+        self.mod.rules.save(12, dict(raid=2, raid_action="off"), 1)
+        for mid in (31, 32):
+            self.mod.rules.joined(12, mid, now, now)
+        self.assertNotIn(12, self.mod.rules.raids)
+        await self.matched_post(1, "https://garden.example")
+        self.assertFalse(self.mod.inbox.list())
+
+    async def test_similar_action_only_targets_newest_and_stale_posts_do_not_act(self):
+        self.mod.rules.save(12, dict(similar_action="remove_warn", blocked=["garden.example"],
+                                     sites_action="remove_strike"), 0)
+        self.arm()
+        await self.matched_post(1, "https://garden.example", age=90)
+        for i in (2, 3, 4):
+            await self.matched_post(i, f"The garden is open every day at {i}.")
+        self.api.api_delete_member_chat_item.assert_awaited_once_with(12, [4])
+        self.api.api_send_messages.assert_awaited_once()
+        self.assertIn("small changes", str(self.api.api_send_messages.await_args))
+        self.assertEqual(self.rook.members.stats()[0]["strikes"], 0)
+
+    async def word_event(self, number, action, *, confirmed=True, live=True, spelling="T@vr0$"):
+        config = dict(words=["tavros"], words_action="off", word_disguises=action,
+                      word_block_for=300, escalate=True)
+        self.mod.rules.save(12, config, self.mod.rules.get(12)[1])
+        if live:
+            self.arm()
+        entry = message(number, spelling)
+        entry["chatItem"]["chatDir"]["groupMember"] = self.member.copy()
+        self.chat["chatItems"] = [entry["chatItem"]]
+        self.api.api_delete_member_chat_item.return_value = [dict(deletedChatItem=entry)] if confirmed else []
+        await self.mod.ingest(entry)
+        await self.mod.ingest(entry)
+        return entry
+
+    async def test_warn_only_and_combined_word_actions_do_not_double_escalate(self):
+        await self.word_event(21, "warn")
+        self.api.api_send_messages.assert_awaited_once()
+        self.api.api_delete_member_chat_item.assert_not_awaited()
+        await self.word_event(22, "remove_warn")
+        self.api.api_send_messages.assert_awaited_once()
+        self.api.api_delete_member_chat_item.assert_awaited_once_with(12, [22])
+        await self.word_event(23, "remove_strike")
+        await self.word_event(24, "remove_block")
+        stats, = self.rook.members.stats()
+        self.assertEqual((stats["warnings"], stats["strikes"], stats["steps"]), (1, 0, 0))
+        self.assertAlmostEqual(stats["until"] - time.time(), 300, delta=5)
+        self.assertFalse(stats["renameBlock"])
+        self.api.api_send_messages.assert_awaited_once()
+        self.assertEqual(self.api.api_delete_member_chat_item.await_count, 3)
+        self.api.api_block_members_for_all.assert_awaited_once_with(12, [31], True)
+        card, = self.rook.state()["cases"]
+        self.assertEqual((card["burst"]["total"], card["burst"]["removed"]), (4, 3))
+        self.assertEqual([e["action"] for e in card["burst"]["effects"]], ["warn", "ban"])
+
+    async def test_ten_posts_one_strike_then_new_window_at_thirty_seconds(self):
+        self.mod.rules.save(12, dict(words=["spam"], words_action="remove_strike", escalate=True), 0)
+        self.arm()
+        start = time.time()
+        for i in range(10):
+            with patch("time.time", return_value=start+i*0.25):
+                await self.matched_post(i+1, f"Spam {i}")
+        self.assertEqual(self.api.api_delete_member_chat_item.await_count, 10)
+        self.assertEqual(len(self.mod.inbox.list()), 10)
+        state = self.rook.state()
+        card, = state["cases"]
+        self.assertEqual((card["burst"]["total"], card["burst"]["removed"]), (10, 10))
+        self.assertEqual([e["action"] for e in card["burst"]["effects"]], ["strike"])
+        self.assertEqual(state["events"], [])
+        with patch("time.time", return_value=start+29.99):
+            await self.matched_post(11, "spam near boundary")
+        self.assertEqual(self.rook.members.stats()[0]["strikes"], 1)
+        with patch("time.time", return_value=start+30):
+            await self.matched_post(12, "spam at boundary")
+        self.assertEqual(self.rook.members.stats()[0]["strikes"], 2)
+        self.assertEqual(len(self.rook.state()["cases"]), 2)
+        self.api.api_send_messages.assert_not_awaited()
+
+    async def test_warning_only_burst_and_manual_warning_are_independent(self):
+        from members import identity, mention
+        self.mod.rules.save(12, dict(words=["spam"], words_action="warn"), 0)
+        self.arm()
+        for i in range(10):
+            await self.matched_post(i+1, f"Spam {i}")
+        self.api.api_send_messages.assert_awaited_once()
+        self.api.api_delete_member_chat_item.assert_not_awaited()
+        card, = self.rook.state()["cases"]
+        self.assertEqual((card["burst"]["total"], card["burst"]["removed"]), (10, 0))
+        await self.rook.members.act(12, dict(action="warn", mid=31, confirm=True, revision=1,
+            identity=identity(self.member), mention=mention(self.member), reason="Moderator reminder"))
+        self.assertEqual(self.api.api_send_messages.await_count, 2)
+        manual, = self.rook.state()["events"]
+        self.assertIsNone(manual["case_id"])
+
+    async def test_shared_guard_does_not_promote_a_suppressed_escalation_warning(self):
+        self.mod.rules.save(12, dict(words=["spam"], words_action="remove_strike",
+                                     limit=1, rate_action="remove", escalate=True), 0)
+        self.arm()
+        await self.matched_post(1, "spam")
+        await self.matched_post(2, "too soon")
+        self.api.api_delete_member_chat_item.assert_awaited_with(12, [2])
+        self.api.api_send_messages.assert_not_awaited()
+        self.assertEqual(self.rook.members.stats()[0]["steps"], 0)
+        with patch("time.time", return_value=time.time()+31):
+            await self.matched_post(3, "start again")
+            await self.matched_post(4, "over limit")
+            await self.matched_post(5, "spam again")
+        self.api.api_send_messages.assert_awaited_once()
+        stats, = self.rook.members.stats()
+        self.assertEqual((stats["strikes"],stats["steps"]), (1, 1))
+        self.api.api_block_members_for_all.assert_not_awaited()
+
+    async def test_burst_and_cooldown_separate_members_and_groups(self):
+        self.mod.rules.save(12, dict(words=["spam"], words_action="remove_strike"), 0)
+        self.arm()
+        await self.matched_post(1, "spam")
+        for gid,mid in ((12,32),(13,31)):
+            entry = message(101, "spam", gid=gid, mid=mid)
+            row = self.mod.inbox.add(entry["chatInfo"]["groupInfo"],entry["chatItem"]["chatDir"]["groupMember"],
+                                     "spam", [101], "words", "spam", time.time())
+            self.assertTrue(self.rook.members.reserve_notice(gid,mid,row))
+            self.mod.inbox.finish_post(self.mod.inbox.get(row),"automatic")
+        self.assertEqual(len(self.rook.state()["cases"]), 3)
+
+    async def test_timeout_does_not_repeat_public_warning_or_stop_removals(self):
+        self.api.api_send_messages.side_effect = TimeoutError()
+        await self.word_event(41, "remove_warn")
+        await self.word_event(42, "remove_warn")
+        self.api.api_send_messages.assert_awaited_once()
+        self.assertEqual(self.api.api_delete_member_chat_item.await_count, 2)
+        state = self.rook.state()
+        self.assertEqual(state["cases"][0]["burst"]["effects"], [])
+        self.assertEqual([e["action"] for e in state["events"]], ["failed"])
+
+    async def test_unconfirmed_removal_never_proceeds_to_member_action(self):
+        for n, action in enumerate(("remove_warn", "remove_strike", "remove_block"), 11):
+            await self.word_event(n, action, confirmed=False)
+        self.assertEqual(self.api.api_delete_member_chat_item.await_count, 3)
+        self.api.api_send_messages.assert_not_awaited()
+        self.api.api_block_members_for_all.assert_not_awaited()
+        self.assertFalse(self.rook.members.stats())
+        self.assertTrue(all(r["error"] for r in self.mod.inbox.list()))
+
+    async def test_confirmed_removal_followup_failure_never_retries_delete(self):
+        self.api.api_send_messages.side_effect = TimeoutError()
+        await self.word_event(25, "remove_warn")
+        self.api.api_delete_member_chat_item.assert_awaited_once()
+        self.api.api_send_messages.assert_awaited_once()
+        self.assertEqual(self.mod.inbox.list()[0]["status"], "automatic")
+        self.assertEqual(self.rook.members.history()[0]["action"], "failed")
+
+    async def test_preview_actions_and_off_are_independent(self):
+        for n, action in enumerate(("warn", "remove_strike", "remove_block", "remove_warn"), 1):
+            await self.word_event(n, action, live=False)
+        self.assertEqual(len(self.mod.inbox.list()), 4)
+        self.assertFalse(self.rook.members.stats())
+        self.api.api_delete_member_chat_item.assert_not_awaited()
+        self.api.api_send_messages.assert_not_awaited()
+        self.api.api_block_members_for_all.assert_not_awaited()
+        cfg = dict(words=["tavros"], words_action="off", word_disguises="remove_strike")
+        for sample, result in (("Tavros", "Allow"), ("Tаvros", "Review"), ("TAVROS T4vros", "Remove + Strike in Live")):
+            verdict = await simulate(cfg, dict(kind="text", text=sample))
+            self.assertEqual(verdict["action"], result)
+        for invalid in [dict(name_grace=1), dict(name_block_for=502), dict(word_block_for=-1),
+                        dict(word_disguises="kick"), dict(name_disguises="remove_warn")]:
+            with self.assertRaises(ReviewError):
+                validate(invalid)
+
+    async def test_automatic_removal_requires_clear_match_enforce_and_live(self):
+        cfg = dict(words=["tavros"], words_action="remove")
+        self.mod.rules.save(12, cfg, 0)
+        self.arm()
+        await self.mod.ingest(message(101, "T@vr0$"))
+        self.mod.disarm(12)
+        self.mod.rules.save(12, dict(cfg, word_disguises="enforce"), 1)
+        await self.mod.ingest(message(102, "T@vr0$"))
+        self.arm()
+        await self.mod.ingest(message(103, "Tаvros"))
+        self.api.api_delete_member_chat_item.assert_not_awaited()
+        entry = message(104, "T.4.v.r.0.$")
+        self.chat["chatItems"] = [entry["chatItem"]]
+        self.api.api_delete_member_chat_item.return_value = [dict(deletedChatItem=entry)]
+        await self.mod.ingest(entry)
+        self.api.api_delete_member_chat_item.assert_awaited_once_with(12, [104])
+        self.assertEqual(sum(r["status"] == "pending" for r in self.mod.inbox.list()), 3)
 
     async def act(self, action, **params):
         roster, = await self.rook.action({"op":"roster","id":12})

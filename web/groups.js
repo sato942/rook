@@ -198,7 +198,7 @@ export async function open(gid,section,snap){
   if(section==="people"){
     const items=v.members;
     const pending=m=>["pending_review","pending_approval"].includes(m.status);
-    const status=m=>pending(m)?"Join request":m.status==="invited"?"Invited":roleName(m.role)+(m.blocked?" · Blocked":"")+(m.hidden?" · Hidden":"");
+    const status=m=>pending(m)?esc(m.nameWarning||"Join request"):m.status==="invited"?"Invited":roleName(m.role)+(m.blocked?" · Blocked":"")+(m.hidden?" · Hidden":"");
     show("Manage members",'<div class="memberTools">'+(can("block")?deskBtn("bulkMembers","Select"):"")+(isDemo||roleRanks[role]>=2?deskBtn("former","Former members","plain"):"")+'</div>'+ `<input type="search" id="personFilter" class="wide" placeholder="Find a member" aria-label="Find a member"><div id="rosterList"></div>`);
     bind("bulkMembers",()=>deskBatch(gid));
     bind("former",()=>deskQueue("former",gid));

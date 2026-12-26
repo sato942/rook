@@ -7,10 +7,10 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     ".gitignore", "LICENSE", "README.md", "CONTRIBUTING.md", "Start Rook.cmd", "requirements.txt",
-    "app.py", "desk.py", "group_control.py", "members.py", "moderation.py",
-    "project.py", "replies.py", "rules.py",
+    "app.py", "desk.py", "disguises.py", "group_control.py", "members.py", "moderation.py",
+    "name_protection.py", "project.py", "replies.py", "rules.py",
     "test_automation.py", "test_desk.py", "test_group_control.py", "test_rook.py",
-    "test_rules.py", "test_startup.py",
+    "test_rules.py", "test_startup.py", "test_names.py",
     "web/controls.js", "web/desk.js", "web/groups.js", "web/index.html",
     "web/rook-profile.png", "web/rook.css", "web/rook.js", "web/rook.svg", "web/tools.js",
     "docs/development.md", "docs/guide.md", "docs/inbox.png", "tools/build_release.py",

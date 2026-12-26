@@ -17,9 +17,10 @@ from simplex_chat import Bot, BotProfile, SqliteDb
 from moderation import (ACTIVE, REQUIRED_ROLES, Inbox, Moderator, ReviewError, fingerprint,
                         group_details, received, role_issue)
 from members import Members
+from name_protection import KINDS as NAME_CASES, NameProtection
 from group_control import GroupControl
 from desk import Desk
-from rules import signature
+from rules import NAME_RULES, needs_admin, signature
 from replies import Replies, SPEAKERS
 from project import SOURCE_OFFER, SOURCE_URL, VERSION
 
@@ -29,7 +30,7 @@ ROOK_IMAGE = "data:image/png;base64," + base64.b64encode((ROOT / "web" / "rook-p
 LOG = logging.getLogger("rook")
 GROUP_EVENTS = {"contactConnected", "contactDeletedByContact", "receivedGroupInvitation",
                 "receivedGroupInvitationViaGroup", "userJoinedGroup", "memberRole",
-                "groupUpdated", "deletedMemberUser", "groupDeleted", "leftMember"}
+                "groupUpdated", "deletedMemberUser", "deletedMember", "groupDeleted", "leftMember"}
 
 
 async def simulate(config, data):
@@ -58,16 +59,16 @@ async def simulate(config, data):
             item["content"]["msgContent"]["text"] = ""
             item["file"] = {"fileId": 1, "fileName": text, "fileSize": mb * 1048576}
         stamp = datetime.fromtimestamp(now, timezone.utc).isoformat()
+        case_id = None
         for i in range(1, count + 1):
             if kind=="text" and data.get("variations"):
                 item["content"]["msgContent"]["text"]=text+" "+str(i)
             item["meta"] = {"itemId": i, "itemTs": stamp}
-            await mod.ingest(entry, now)
-        rows = mod.inbox.list()
-        case = next((r for r in rows if r["planned"]), rows[0] if rows else None)
-        if not case:
+            case_id = await mod.ingest(entry, now) or case_id
+        if case_id is None:
             return {"action": "Allow", "reason": "No matching rule."}
-        return {"action": "Remove in Live" if case["planned"] else "Review", "reason": case["reason"]}
+        case = mod.inbox.get(case_id)
+        return {"action": case["plan"] or "Review", "reason": case["reason"], "matches": json.loads(case["matches"])}
     finally:
         mod.inbox.db.close()
 
@@ -121,6 +122,7 @@ class Rook:
         self.daily, self.daily_error = None, ""
         self.control = GroupControl(self)
         self.desk = Desk(self)
+        self.names = NameProtection(self)
         self.departed = []
         # Stale tabs must never act on a reused ID after switching databases.
         self.token = secrets.token_urlsafe(24)
@@ -138,7 +140,7 @@ class Rook:
         self.groups.update(current)
         for gid in list(self.mod.live):
             if (not self.groups.get(gid, {}).get("eligible") or
-                    self.mod.rules.get(gid)[0]["kick"] and role_issue(self.groups[gid]["role"],"kick")):
+                    needs_admin(self.mod.rules.get(gid)[0]) and role_issue(self.groups[gid]["role"],"kick")):
                 self.mod.disarm(gid)
         for gid in list(self.replies.on):
             group = current.get(gid, {})
@@ -158,7 +160,8 @@ class Rook:
                   create_address=False, update_address=False, auto_accept=False, log_contacts=False)
         self.client = bot
         for tag in GROUP_EVENTS | {"newChatItems", "groupChatItemsDeleted", "chatItemsDeleted",
-                                   "joinedGroupMember", "memberAcceptedByOther", "memberBlockedForAll"}:
+                                   "joinedGroupMember", "memberAcceptedByOther", "memberBlockedForAll",
+                                   "groupMemberUpdated"}:
             bot.on_event(tag)(self.dispatch)
         try:
             async with bot:
@@ -169,6 +172,7 @@ class Rook:
                     self.profile_name = user["profile"]["displayName"]
                     await self.refresh()
                     self.mode = "preview"
+                    await self.names.refresh()
                 await bot.serve_forever()
         except Exception as exc:
             LOG.error("SimpleX stopped (%s)", type(exc).__name__)
@@ -178,6 +182,7 @@ class Rook:
                 self.mode = "offline"
                 self.mod.api = self.client = self.mod.recipient = None
                 self.mod.live.clear()
+                self.mod.rename_waits.clear()
                 self.replies.reset()
                 self.daily = None
                 self.mod.recent.clear()
@@ -206,6 +211,8 @@ class Rook:
                 if change.get("type") == "userRole" and entry["chatInfo"]["type"] == "group":
                     await self.refresh_role(entry["chatInfo"]["groupInfo"]["groupId"])
                     continue
+                if change:
+                    await self.names.event(entry)
                 await self.mod.ingest(entry)
                 await self.replies.handle(entry)
         elif kind in {"joinedGroupMember", "memberAcceptedByOther", "memberBlockedForAll"}:
@@ -217,12 +224,17 @@ class Rook:
             else:
                 # The member record may have been created long before the invitation was accepted.
                 await self.mod.joined(event["groupInfo"],member["groupMemberId"],time.time())
+                await self.names.joined(gid, member)
+        elif kind == "groupMemberUpdated":
+            await self.names.renamed(event["groupInfo"], event["fromMember"], event["toMember"])
         elif kind == "memberRole":
             await self.refresh_role(event["groupInfo"]["groupId"])
         elif kind in GROUP_EVENTS:
             if kind == "contactConnected":
                 self.link = ""
             await self.refresh()
+            if kind in ("userJoinedGroup", "leftMember", "deletedMemberUser", "deletedMember") and event.get("groupInfo"):
+                await self.names.scan(event["groupInfo"]["groupId"])
         elif kind in {"groupChatItemsDeleted", "chatItemsDeleted"}:
             if kind == "groupChatItemsDeleted":
                 targets = [(event["groupInfo"]["groupId"], event["chatItemIDs"])]
@@ -238,6 +250,7 @@ class Rook:
     async def refresh_role(self, gid):
         try:
             await self.refresh()
+            await self.names.scan(gid)
         except Exception:
             self.mod.disarm(gid)
             self.replies.stop(gid)
@@ -277,16 +290,18 @@ class Rook:
             self.daily_error="Daily summary unconfirmed. Check private alerts."
 
     def state(self):
+        cases, events = self.members.activity(self.names.cases(activity=True))
         policies = {}
         for gid in self.groups:
             config, revision = self.mod.rules.get(gid)
-            policies[gid] = {"config": config, "revision": revision}
+            policies[gid] = {"config": config, "revision": revision, "nameExceptions": self.names.exceptions(gid),
+                             "nameError": self.names.errors.get(gid, "")}
         return {"token": self.token, "mode": self.mode, "demoOnly": self.demo_only, "error": self.error or self.mod.alert_error or self.daily_error,
                 "profileName": self.profile_name,
                 "version": VERSION, "sourceUrl": SOURCE_URL,
                 "daily":self.daily[0] if self.daily else None,
-                "departed":self.departed, "desk":True, "requires": REQUIRED_ROLES, "policies": policies, "people": self.members.stats(), "events": self.members.history(),
-                "cases": self.mod.inbox.list(), "groups": [
+                "departed":self.departed, "desk":True, "requires": REQUIRED_ROLES, "policies": policies, "people": self.members.stats(), "events": events,
+                "cases": cases, "groups": [
                     dict(g, id=gid, live=gid in self.mod.live, raidUntil=self.mod.rules.raids.get(gid,0), replies=gid in self.replies.on, replyError=self.replies.errors.get(gid,"")) for gid, g in self.groups.items()],
                 "link": self.link, "recipient": self.mod.recipient,
                 "contacts": [{"id": cid, "name": name} for cid, name in self.contacts.items()]}
@@ -306,6 +321,7 @@ class Rook:
         op, ident = data.get("op"), data.get("id")
         if op == "quit" and data.get("confirm") is True:
             self.mod.live.clear()
+            self.mod.rename_waits.clear()
             self.mod.recipient = None
             self.replies.reset()
             self.daily=None
@@ -338,29 +354,39 @@ class Rook:
             if op!="replyOff" and (ident not in self.groups or (not self.demo and self.groups[ident].get("status") not in ACTIVE)):
                 raise ReviewError("Join the group first.")
             return await self.replies.action(ident,data,self.demo)
-        elif op in {"rules", "simulate", "roster", "member", "groupRead", "groupApply", "memberFile", "memberSave"}:
+        elif op == "nameDecision":
+            await self.names.decide(ident, data)
+        elif op in {"rules", "simulate", "roster", "member", "groupRead", "groupApply", "memberFile", "memberSave", "revokeName"}:
             if ident not in self.groups or (not self.demo and self.groups[ident].get("status") not in ACTIVE):
                 raise ReviewError("Join the group first.")
             if op in ("memberFile","memberSave"):
                 return await self.members.file(ident,data)
             if op in ("groupRead","groupApply"):
                 return await self.control.handle(ident, data)
-            if op == "rules":
+            if op == "revokeName":
+                await self.names.revoke(ident, data)
+            elif op == "rules":
                 config=data.get("config")
                 if not isinstance(config,dict):
                     raise ReviewError("Check the rules.")
                 if ident in self.mod.live:
                     if data.get("confirm") is not True:
                         raise ReviewError("Confirm rule changes for this live group.")
-                    await self.mod.checked_group(ident, "kick" if config.get("kick") else "remove")
+                    await self.mod.checked_group(ident, "kick" if needs_admin(config) else "remove")
                 elif data.get("confirm") is True:
                     raise ReviewError("Live is off. Reopen the rule to save it in Preview.")
+                previous = self.mod.rules.get(ident)[0]
                 self.mod.rules.save(ident, config, data.get("revision"))
                 self.members.age(time.time())
                 self.mod.reset_window(ident)
                 if ident in self.mod.live:
-                    self.mod.arm(ident)
+                    self.mod.live[ident] = time.time()
+                if any(previous[key] != self.mod.rules.get(ident)[0][key] for key in NAME_RULES):
+                    self.mod.cancel_rename(ident)
+                    await self.names.scan(ident)
             elif op == "simulate":
+                if data.get("kind") == "name":
+                    return await self.names.test(ident, data.get("text"))
                 return await simulate(self.mod.rules.get(ident)[0], data)
             elif op == "roster":
                 return await self.members.roster(ident)
@@ -375,7 +401,11 @@ class Rook:
             elif row["status"] != "pending" or op == "reopen":
                 raise ReviewError("This item has already changed. Refresh the inbox.")
             elif op == "keep":
+                if row["kind"] in NAME_CASES:
+                    self.mod.cancel_rename(row["gid"], row["mid"])
                 self.mod.inbox.update(ident, "kept", row["error"])
+            elif row["kind"] in NAME_CASES:
+                raise ReviewError("Open the name review to take action.")
             elif data.get("confirm") is not True:
                 raise ReviewError("Confirm the removal first.")
             elif self.demo:
@@ -388,12 +418,14 @@ class Rook:
             raise ReviewError("Start SimpleX first.")
         elif op == "refresh":
             await self.refresh()
+            await self.names.refresh()
             self.error = ""
         elif op == "invite":
             self.link = await self.mod.api.api_create_link(self.uid)
         elif op == "join" and self.groups.get(ident, {}).get("status") == "invited":
             await self.mod.api.api_join_group(ident)
             await self.refresh()
+            await self.names.scan(ident)
         elif op == "alerts":
             if ident is not None and (ident not in self.contacts or data.get("confirm") is not True):
                 raise ReviewError("Select a connected SimpleX contact and confirm.")
@@ -409,11 +441,16 @@ class Rook:
             group = self.groups.get(ident)
             if not group or group["status"] not in ACTIVE:
                 raise ReviewError("Join the group first.")
-            issue = role_issue(group["role"], "kick" if self.mod.rules.get(ident)[0]["kick"] else "live")
+            await self.names.scan(ident)
+            if ident in self.names.errors:
+                raise ReviewError(self.names.errors[ident])
+            issue = role_issue(self.groups[ident]["role"], "kick" if needs_admin(self.mod.rules.get(ident)[0]) else "live")
             if issue:
                 raise ReviewError(issue)
             self.mod.arm(ident)
             await self.members.expire()
+            if self.names.has_blocks(ident):
+                await self.names.scan(ident)
         elif op == "disable":
             self.mod.disarm(ident)
         else:
@@ -505,6 +542,7 @@ def make_app(rook, port):
 
     async def prune():
         next_prune = 0
+        next_names = time.monotonic() + 300
         while True:
             await asyncio.sleep(5)
             async with rook.lock:
@@ -513,7 +551,11 @@ def make_app(rook, port):
                     rook.mod.inbox.db.execute("DELETE FROM member_history WHERE stamp < ?", (time.time()-604800,))
                     next_prune = time.monotonic() + 60
                 await rook.members.expire()
+                await rook.names.tick()
                 await rook.send_digest()
+                if rook.mode == "preview" and time.monotonic() >= next_names:
+                    await rook.names.refresh()
+                    next_names = time.monotonic() + 300
 
     async def lifecycle(app):
         task = asyncio.create_task(prune())

@@ -121,27 +121,85 @@ function reviewText(text) {
   return String(text).split(/(https?:\/\/[^\s]+)/gi)
     .map((part,i)=>i%2 ? '<span class="url">'+esc(part)+'</span>' : esc(part)).join("");
 }
+function ruleDecision(matches, action="") {
+  const [winner,...others]=matches;
+  const title=action||winner.action;
+  const top='<div class="ruleWinner"><span>'+esc(winner.rule)+'</span><strong>'+esc(title)+'</strong></div>'+
+    '<div dir="auto">'+esc(winner.reason)+'</div>';
+  if(!others.length)return top;
+  return top+'<div class="alsoMatched">Also matched</div>'+others.map(m=>
+    '<div class="ruleMatch"><span>'+esc(m.rule)+'</span><span>'+esc(m.action)+'</span></div>'+
+    '<div class="matchReason" dir="auto">'+esc(m.reason)+'</div>').join("");
+}
+function whyButton(id,matches,label=matches?.length>1?matches.length+" rules":"Why flagged"){
+  return `<button class="plain" data-action="details" data-id="${id}" aria-controls="reason-${id}" aria-expanded="${openCases.has(id)}">${label}${icon("down")}</button>`;
+}
+function burstDetails({posts,effects}){
+  const groups=new Map();
+  for(const p of posts){
+    const key=JSON.stringify([p.status,p.matches]);
+    if(!groups.has(key))groups.set(key,{...p,bodies:new Map()});
+    const bodies=groups.get(key).bodies;
+    bodies.set(p.body,(bodies.get(p.body)||0)+p.copies);
+  }
+  const rules=Array.from(groups.values(),p=>{
+    const texts=Array.from(p.bodies,([body,n])=>'<div dir="auto">'+(n>1?n+' × ':"")+reviewText(body)+'</div>').join("");
+    const decision=p.matches.length?ruleDecision(p.matches,"Rule action · "+p.matches[0].action):"";
+    return '<div class="burstGroup">'+decision+'<div class="burstPosts">'+texts+'</div></div>';
+  }).join("");
+  const confirmed=effects.map(e=>esc(actions[e.action]||e.action)+(e.detail?" · "+esc(e.detail):"")).join("\n");
+  return rules+(confirmed?'<div class="matchConfirmation">'+confirmed+'</div>':"");
+}
+function burstCard(r){
+  const {total,removed,effects}=r.burst;
+  const parts=[total+" messages"+(removed===total?" removed":"")];
+  if(removed&&removed<total)parts.push(removed+" removed");
+  const labels={warn:"1 warning",strike:"1 strike",ban:"Posting blocked",kick:"Member removed"};
+  for(const e of effects)parts.push(labels[e.action]||e.action);
+  if(!removed&&!effects.length)parts.push("No new warning");
+  const id=r.burst_id,expanded=openCases.has(id);
+  return `<article class="burst">
+    <div class="meta">${avatar(r)}
+      <div class="by">${button("caseMember",nameOf(r.author)+icon("right"),"name author",r.id)}
+        <div class="groupname">${nameOf(roomLabel(r.gid,r.room))}</div></div>
+      <time title="${new Date(r.changed*1000).toLocaleString()}">${ago(r.changed)}</time>
+    </div>
+    <div class="actions"><strong>${esc(parts.join(" · "))}</strong>${whyButton(id,null,"Details")}</div>
+    <div class="note" id="reason-${id}" ${expanded?"":"hidden"}>${burstDetails(r.burst)}</div>
+  </article>`;
+}
 function renderCard(r) {
+  if(r.burst)return burstCard(r);
   const history = r.status !== "pending";
-  const [shape, reason] = {raid:["group","Join surge"],similar:["messages","Similar posts"],flood:["copy","Repeated link"],repeat:["copy","Repeated text"],report:["flag","Member report"],link:["link","Suspicious link"],words:["words","Blocked phrase"],site:["link","Blocked domain"],rate:["rate","Over limit"],new:["new","New member"],media:["media","Attachment"]}[r.kind] || ["flag","Review"];
-  const outcome = {kept:"Kept", removed:"Removed", automatic:"Auto-removed"}[r.status];
-  const status = history ? `<span class="result ${r.status}">${icon(r.status==="kept"?"check":"trash")}${outcome}</span>`
+  const [shape, reason] = {raid:["group","Join surge"],similar:["messages","Similar posts"],flood:["copy","Repeated link"],repeat:["copy","Repeated text"],report:["flag","Member report"],link:["link","Suspicious link"],words:["words","Blocked phrase"],disguised:["words","Disguised word"],site:["link","Blocked domain"],rate:["rate","Over limit"],new:["new","New member"],media:["media","Attachment"]}[r.kind] || ["flag","Review"];
+  const nameCase=r.kind==="reserved"||r.kind==="lookalike";
+  const planned=r.plan||(r.planned?"Remove in Live":"");
+  const explanation=!history&&planned?"\n"+(nameCase?"New matches · ":"")+planned:"";
+  const selected=history&&r.matches?.length?"Rule action · "+r.matches[0].action:planned;
+  const decision=r.matches?.length?ruleDecision(r.matches,selected):esc(r.reason+explanation);
+  const confirmation=r.followup?.detail&&r.followup.action!=="ban"?'<div class="matchConfirmation">'+esc(actions[r.followup.action])+' · '+esc(r.followup.detail)+'</div>':"";
+  const pendingBlock=r.renameDue?'<div class="note warn">Warned · Block at '+new Date(r.renameDue*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})+" unless renamed.</div>":"";
+  const combined={warn:"Removed + warned",strike:"Removed + strike",ban:"Removed + blocked",kick:"Post + member removed"}[r.followup?.action];
+  const outcome = {kept:nameCase?"Dismissed":"Kept", removed:"Removed", automatic:combined||"Auto-removed",cleared:"Cleared",allowed:"Name allowed"}[r.status];
+  const status = history ? `<span class="result ${r.status}">${icon(nameCase||r.status==="kept"?"check":"trash")}${outcome}</span>`
+    : nameCase?`<span class="badge ${r.kind}">${icon("shield")}${r.kind==="reserved"?"Reserved name":"Lookalike"}</span>`
     : `<span class="badge ${r.kind}">${icon(shape)}${reason}${r.copies>1?" ×"+r.copies:""}</span>`;
   const expanded = openCases.has(r.id);
   const keep = r.kind==="report" && state.desk && findGroup(r.gid) ? button("reportKeep",icon("check")+"Keep…","primary",r.id) : button("keep",icon("check")+"Keep","primary",r.id);
   const remove = r.copies && r.identified ? button("remove",icon("trash")+"Remove"+(r.copies>1?" "+r.copies:""),"danger",r.id) : "";
-  const tools = history ? (r.status==="kept"?button("reopen","Reopen","",r.id):"") : keep+remove;
+  const tools = history ? (r.status==="kept"?button("reopen","Reopen","",r.id):"")
+    : nameCase?button("keep",r.renameDue?"Cancel block":"Dismiss","",r.id)+button("nameReview","Review","primary",r.id):keep+remove;
   return `<article>
     <div class="meta">${avatar(r)}
       <div class="by">${r.identified && r.copies ? button("caseMember",nameOf(r.author)+icon("right"),"name author",r.id) : '<div class="name">'+nameOf(r.author)+'</div>'}<div class="groupname">${nameOf(roomLabel(r.gid,r.room))}</div></div>
       ${status}<time title="${new Date(r.changed*1000).toLocaleString()}">${ago(r.changed)}</time>
     </div>
-    <p class="body" dir="auto">${reviewText(r.body)}</p>
+    <p class="body" dir="auto">${reviewText(r.body)}</p>${pendingBlock}
     ${r.media==="image"?button("thumbnail",icon("media")+"View preview","previewButton",r.id):""}
-    <div class="note" id="reason-${r.id}" ${expanded?"":"hidden"} dir="auto">${esc(r.reason)}${r.planned && !history && !isLive(r.gid)?"\nWould remove in Live.":""}</div>
+    <div class="note" id="reason-${r.id}" ${expanded?"":"hidden"}>${decision}${confirmation}</div>
     ${r.error&&!history?' <div class="note warn">'+esc(r.error)+'</div>':""}
     <div class="actions">
-      <button class="plain" data-action="details" data-id="${r.id}" aria-controls="reason-${r.id}" aria-expanded="${expanded}">Why flagged${icon("down")}</button>
+      ${whyButton(r.id,r.matches)}
       <div class="end">${tools}</div>
     </div>
   </article>`;
@@ -199,7 +257,14 @@ function render() {
   document.title=(count?"("+count+") ":"")+"Rook · "+$("viewTitle").textContent;
   const visible = cases.filter(r=>(r.status==="pending")===(tab==="pending"));
   if(tab==="history"){
-    for(const e of state.events) if(!group||String(e.gid)===group)visible.push({...e,changed:e.stamp});
+    const removals=new Map();
+    visible.forEach((r,i)=>{if(r.status==="automatic")removals.set(r.id,i)});
+    for(const e of state.events){
+      if(group&&String(e.gid)!==group)continue;
+      const i=removals.get(e.case_id);
+      if(i!==undefined)visible[i]={...visible[i],followup:e,changed:e.stamp};
+      else visible.push({...e,changed:e.stamp});
+    }
     visible.sort((a,b)=>b.changed-a.changed);
   }
   if(single){
@@ -268,7 +333,7 @@ function settings() {
   if(state.mode==="starting") return dialog("Starting Rook","<p>Opening your SimpleX profile. This can take a moment.</p>","settings");
   const groups=state.groups.map(g=>{
     let tool="",status=roleName(g.role)+" · "+(g.live?"Live":"Preview");
-    const problem=activeGroup(g)&&roleProblem(g,state.policies?.[g.id]?.config?.kick?"kick":"live");
+    const problem=activeGroup(g)&&roleProblem(g,needsAdmin(state.policies?.[g.id]?.config||{})?"kick":"live");
     if(g.status==="invited") tool='<div class="inviteActions">'+button("join","Join group","primary",g.id)+button("rejectGroup","Decline","plain",g.id)+'</div>';
     else if (g.live) tool=button("disable","Turn off","",g.id);
     else if (activeGroup(g)&&!problem) tool=button("enable","Enable live","",g.id);
@@ -430,7 +495,10 @@ document.addEventListener("click",async e=>{
       $("reason-"+id).hidden=!openCases.has(id);break;
     }
     case "reportKeep": deskKeep(id); break;
-    case "keep": case "reopen": await send(action,id,action==="keep"?"Kept · Reopen from Activity":"Returned to review");break;
+    case "keep": case "reopen": {
+      const waiting=state.cases.find(r=>r.id===id)?.renameDue;
+      await send(action,id,waiting?"Scheduled block cancelled":action==="keep"?"Closed · Reopen from Activity":"Returned to review");break;
+    }
     case "remove": confirmRemoval(id);break;
     case "confirmRemove": await send("remove",id,demo()?"Removed from demo":"SimpleX confirmed the removal request",true,{fullDelete:modal.dataset.fullDelete==="true"});break;
     case "reset": await send("reset",null,"Demo reset");break;
@@ -447,9 +515,9 @@ document.addEventListener("click",async e=>{
     case "connect":case "refresh":case "invite":case "join":case "disable": await send(action,id,"settings");break;
     case "enable": {
       const g=state.groups.find(g=>g.id===id);
-      if(state.policies[id].config.kick&&roleProblem(g,"kick"))return showProblem(roleProblem(g,"kick"));
+      if(needsAdmin(state.policies[id].config)&&roleProblem(g,"kick"))return showProblem(roleProblem(g,"kick"));
       dialog("Enable live moderation?",`<p>${nameOf(g.name)} · #${id}</p>${roleHint(g,"live")}${liveSummary(id)}
-        <div class="note warn">Resumes ban timers. Allows confirmed member and group changes. Removals can’t be undone.</div>
+        <div class="note warn">Resumes timed bans and checks for corrected names. Removals can’t be undone.</div>
         <div class="end">${cancel}${button("confirmLive","Enable live","primary",id)}</div>`);
       modal.dataset.rulesRevision=String(state.policies[id].revision);
       break;

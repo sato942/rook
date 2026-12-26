@@ -8,6 +8,7 @@ import re
 from simplex_chat.core import ChatAPIError
 
 from members import identity
+from name_protection import ProtectedNames, display
 from moderation import (ACTIVE, REQUIRED_ROLES, ROLE_LEVEL, ReviewError, fingerprint,
                         full_delete, group_name, label, role_issue)
 
@@ -162,7 +163,7 @@ def demo_group(gid, name):
              for k in set.union(*[SECTIONS[k] for k in ("permissions","advanced","admission")]) - {"review","commands"}}
     prefs["commands"] = []
     return dict(groupId=gid, membership=dict(groupId=gid, memberRole="owner", memberStatus="connected",
-                groupMemberId=-1, memberId="demo"), groupProfile=dict(displayName=name, fullName=""),
+                groupMemberId=-1, memberId="demo",memberProfile=dict(displayName="Rook")), groupProfile=dict(displayName=name, fullName=""),
                 localDisplayName=name, fullGroupPreferences=prefs, chatSettings=dict(enableNtfs="all",favorite=False))
 
 
@@ -218,15 +219,18 @@ class GroupControl:
 
     async def people(self, info):
         gid = info["groupId"]
+        members = await self.rook.desk.members(info)
         if self.demo:
-            await self.rook.members.roster(gid)
-            return [m for m in self.rook.members.demo_rosters[gid] if m["status"] not in INACTIVE]
-        rows = await self.api.api_list_members(gid)
-        own = info["membership"]
-        return [participant(m) for m in rows if m["groupId"] == gid and m.get("memberId")
-                and m["memberId"] != own["memberId"] and m["groupMemberId"] != own["groupMemberId"]
-                and m.get("memberCategory") != "user" and m["memberRole"] in ROLES
-                and m["memberStatus"] not in INACTIVE]
+            people = [m for m in self.rook.members.demo_rosters[gid] if m["status"] not in INACTIVE]
+        else:
+            people = [participant(m) for m in members if m["memberStatus"] not in INACTIVE]
+        pending = {m["groupMemberId"]: display(m) for m in members if m["memberStatus"] in PENDING}
+        if pending:
+            names = ProtectedNames(self.rook.names.config(gid), info, members)
+            for row in people:
+                if row["id"] in pending:
+                    row["nameWarning"] = names.warning(pending[row["id"]])
+        return people
 
     async def link(self, gid):
         if self.demo:
@@ -443,10 +447,13 @@ class GroupControl:
             if action=="approve":
                 if self.demo:
                     m.update(role=role,status="connected")
+                    m.pop("nameWarning", None)
+                    await self.rook.names.scan(gid)
                 else:
                     accepted=await self.api.api_accept_member(gid,mid,role)
                     valid(accepted["groupId"]==gid and accepted["groupMemberId"]==mid,
                           "Approval unconfirmed. Check the group.")
+                    await self.rook.names.joined(gid, accepted)
             else:
                 valid(role!=m["role"],"Choose a different role.")
                 valid(not m["blocked"],"Lift the posting ban first.")

@@ -120,26 +120,20 @@ async function dailySettings(){
 }
 
 const presets={
-  Relaxed:{limit:0,seconds:30,rate_action:"review",hours:0,new_action:"review",flood:"review",similar:false,raid:0,raid_action:"review"},
-  Balanced:{limit:10,seconds:10,rate_action:"review",hours:1,new_action:"review",flood:"remove",similar:true,raid:8,raid_action:"review"},
-  Strict:{limit:5,seconds:10,rate_action:"remove",hours:24,new_action:"remove",flood:"remove",similar:true,raid:5,raid_action:"remove"}
+  Relaxed:{limit:0,seconds:30,rate_action:"review",hours:0,new_action:"review",flood:"review",similar_action:"off",raid:0,raid_action:"review"},
+  Balanced:{limit:10,seconds:10,rate_action:"review",hours:1,new_action:"review",flood:"remove",similar_action:"review",raid:8,raid_action:"review"},
+  Strict:{limit:5,seconds:10,rate_action:"remove",hours:24,new_action:"remove",flood:"remove",similar_action:"review",raid:5,raid_action:"remove"}
 };
 function explainRules(c){
-  const mode=v=>({allow:"Allow",review:"Review",remove:"Remove in Live"})[v];
   const lines=[];
-  if(c.words.length)lines.push(mode(c.words_action)+" · Blocked words in text, captions and filenames.");
-  if(c.blocked.length||c.only)lines.push(mode(c.sites_action)+" · Blocked domains"+(c.only?" and any domain outside the allowed list":"")+".");
+  if(c.words.length)lines.push("Blocked words · "+matchActions(c,false).text);
+  if(protectsNames(c))lines.push("Name protection · "+matchActions(c,true).text);
+  lines.push(...postSummary(c));
+  lines.push("One action per post. The strongest wins. For blocks, the longest wins.");
+  lines.push("One warning or strike per member every 30s. Removals and blocks still apply.");
   if(c.allowed.length)lines.push("Allowed domains skip link spam checks. Other rules still apply.");
-  if(c.limit)lines.push(mode(c.rate_action)+" · More than "+c.limit+" messages per member in "+c.seconds+" seconds.");
-  if(c.hours)lines.push(mode(c.new_action)+" · "+[c.new_links?"links":"",c.new_files?"attachments":""].filter(Boolean).join(" and ")+" during the first "+c.hours+"h.");
-  if(c.images!=="allow")lines.push(mode(c.images)+" · Images.");
-  if(c.files!=="allow")lines.push(mode(c.files)+" · Files, video and voice.");
-  if(c.max_mb||c.extensions.length)lines.push(mode(c.file_action)+" · "+[c.extensions.join(", "),c.max_mb?"Files over "+c.max_mb+" MB":""].filter(Boolean).join(" or ")+".");
-  lines.push(mode(c.flood)+" · Four identical links in 30 seconds.");
-  lines.push("Review · Reports, suspicious links and four identical long posts in 30 seconds.");
-  if(c.similar)lines.push("Review · Three similar posts from one member in a minute.");
-  if(c.raid)lines.push(mode(c.raid_action)+" · After "+c.raid+" joins in a minute, check recent arrivals’ links and files for 10 minutes.");
-  if(c.escalate)lines.push("Live · After automatic removals, warn → ban for "+durations[c.ban_for]+(c.kick?" → remove member (Admin).":" → repeat ban."));
+  lines.push("Review · Member reports.");
+  if(c.escalate)lines.push("Live · After removal alone, warn → ban for "+durations[c.ban_for]+(c.kick?" → remove member (Admin).":" → repeat ban."));
   if(c.expire_days)lines.push("Expire warnings, strikes and escalation steps after "+c.expire_days+" days, including in Preview.");
   return '<ul class="explanations">'+lines.map(line=>'<li>'+esc(line)+'</li>').join("")+'</ul>';
 }
@@ -153,12 +147,12 @@ function ruleTools(gid){
   function update(){
     const key=$("f-preset").value,source=sources.find(g=>key==="source"+g.id);
     const next=source?state.policies[source.id].config:key==="Custom"?config:{...config,...presets[key],new_links:true,new_files:true};
-    const required=next.kick?"kick":"remove",issue=roleProblem(findGroup(gid),required);
+    const required=needsAdmin(next)?"kick":"remove",issue=roleProblem(findGroup(gid),required);
     const info=key==="Custom"?"Edit individual rules on the Rules page.":source?
-      "Replace this group’s rules, including word lists, domains and escalation. Replies and member exceptions stay separate.":
+      "Replace this group’s rules, including reserved names and escalation. Replies and member exceptions stay separate.":
       "Changes limits, new members, repeats and raid protection. Keeps your lists, file rules and escalation.";
     $("ruleDraft").innerHTML='<p>'+esc(info)+'</p>'+
-      (source?'<details class="more"><summary>Review lists</summary>'+["words","allowed","blocked"].map(k=>'<p>'+({words:"Words",allowed:"Allowed",blocked:"Blocked"})[k]+" · "+esc(next[k].join(", ")||"None")+"</p>").join("")+'</details>':"")+
+      (source?'<details class="more"><summary>Review lists</summary>'+["words","allowed","blocked","reserved_names"].map(k=>'<p>'+({words:"Words",allowed:"Allowed",blocked:"Blocked",reserved_names:"Reserved names"})[k]+" · "+esc(next[k].join(", ")||"None")+"</p>").join("")+'</details>':"")+
       explainRules(next)+(issue?'<div class="note warn">'+esc(issue)+'</div>':"");
     const apply=$("applyDraft");
     apply.hidden=key==="Custom";
