@@ -1,12 +1,12 @@
 # Development
 
-Follow the [Windows setup](../README.md#try-the-demo) to create a virtual environment. The isolated demo and tests work without an account or native SimpleX installation.
+Use a virtual environment with Python 3.11+ and `python -m pip install -r requirements.txt`. See the [Windows setup](../README.md#try-the-demo-from-windows-source) for PowerShell. The isolated demo and tests work without an account or native SimpleX installation.
 
 ## Run the checks
 
-```powershell
-.\.venv\Scripts\python.exe -m pip check
-.\.venv\Scripts\python.exe -B -m unittest -v
+```sh
+python -m pip check
+python -B -m unittest -v
 ```
 
 The tests use sample messages, temporary databases, simulated SDK responses and a temporary loopback server. To verify delivery or moderation on real devices, use a separate private group with consenting testers. Keep your own accounts and group data out of screenshots and reports.
@@ -21,9 +21,32 @@ Run `app.py` with the virtual environment’s Python interpreter. The default ad
 | `--demo` | In-memory groups with the option to connect the real profile from Settings. |
 | `--connect` | Open the local SimpleX profile and start in Preview. |
 | `--open` | Open a browser or reuse a compatible instance already on the port. |
+| `--headless` | Run without opening a browser. |
+| `--data-dir PATH` | Select a [private profile directory](install.md#keep-your-profile). |
+| `--check-runtime` | Load the SimpleX SQLite library without opening a profile. |
 | `--port 18476` | Use a different loopback port. |
 
 Without a mode flag, the first run opens sample groups. If a saved inbox exists, Rook opens it offline. Use just one connected instance per profile.
+
+## Build the desktop app
+
+Use a clean checkout on [each target system](https://pyinstaller.org/en/stable/operating-mode.html). The following commands use the active Python environment. Use Python 3.12+ for the archive checks.
+
+```sh
+python -m pip install -r requirements.txt "pyinstaller>=6.13,<7" "pillow>=11"
+python -B tools/build_desktop.py
+python -B tools/smoke_desktop.py dist
+```
+
+The build writes an archive and SHA-256 file under `dist/`. The smoke check extracts that local build, loads SimpleX and opens an isolated demo on an unused loopback port. Only run it on builds you trust. The desktop app carries the native library and the web assets. Do not put private files in `web/` or the SDK library directory.
+
+The manual [package workflow](../.github/workflows/packages.yml) uses [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) for native builds, a Python wheel, a source archive and a two-architecture Docker OCI archive. It does not publish a release. Before distribution, verify each target, include dependency notices and matching sources, and review platform signing and notarization.
+
+For Python only, `python -m pip wheel --no-deps --wheel-dir dist .` builds the wheel. Install it into its own environment. For local containers, see [Docker setup](install.md#docker). The HTTP health check only confirms that Rook is serving requests. Check the inbox for SimpleX connection status.
+
+## Access checks
+
+The desktop server listens on IPv4 loopback. Compose publishes the container's local port on host loopback and adds a one-use sign-in code. Keep the HTTP interface private. The opt-in listener uses [HTTPS and separate sessions](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) with a host-only cookie. Start with the [device setup](install.md#use-another-device). Run `python -B -m unittest -v test_access` with OpenSSL on PATH to include the temporary-certificate test.
 
 ## Source links
 
@@ -49,8 +72,8 @@ The archive contains Rook source and assets. The installer fetches these direct 
 | --- | --- | --- |
 | [simplex-chat 7.1.3](https://pypi.org/project/simplex-chat/7.1.3/) | SimpleX bot SDK | AGPL-3.0-only |
 | [aiohttp 3.14.5](https://pypi.org/project/aiohttp/3.14.5/) | Local HTTP server | Apache-2.0 AND MIT |
-| [segno 1.6.6](https://pypi.org/project/segno/1.6.6/) | Group invitation QR codes | BSD 3-Clause |
+| [segno 1.6.6](https://pypi.org/project/segno/1.6.6/) | Invitation and device QR codes | BSD 3-Clause |
 
 The SDK downloads its native library separately. A fresh installation needs access to PyPI and the SimpleX library releases on GitHub. The direct versions are pinned in `requirements.txt`. Transitive dependencies may change between installations.
 
-The [SimpleX SDK source](https://github.com/simplex-chat/simplex-chat/tree/b7b05a261860395c234528ecb09d31b99d38ec8d/packages/simplex-chat-python) and [native library release](https://github.com/simplex-chat/simplex-chat-libs/releases/tag/core-7.1.3.0) are maintained upstream.
+The [SimpleX SDK source](https://github.com/simplex-chat/simplex-chat/tree/b7b05a261860395c234528ecb09d31b99d38ec8d/packages/simplex-chat-python) and [native library release](https://github.com/simplex-chat/simplex-chat-libs/releases/tag/core-7.1.3.0) are maintained upstream. The [release manifest](https://github.com/simplex-chat/simplex-chat-libs/blob/core-7.1.3.0/releases.toml) identifies the [native source and build scripts](https://github.com/simplex-chat/simplex-chat/tree/9764699e0fca7c6d226331f3043aadf80ba3a945). Desktop archives include `THIRD-PARTY.txt` with the installed dependency versions, notices and source locations.

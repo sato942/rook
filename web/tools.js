@@ -91,7 +91,7 @@ async function memberRecords(kind){
     const trust=kind==="trust";
     const fields=trust?'<p>Skip selected rules for this member. Reports always reach your inbox.</p>'+
         Object.entries(exemptions).map(([k,v])=>check(k,v,file.skips.includes(k))).join(""):
-        '<p>Stored on this computer. Never sent to the group.</p>'+field("Moderator notes",'<textarea id="memberNote" maxlength="2000" dir="auto" rows="5">'+esc(file.note)+'</textarea>');
+        '<p>Saved in Rook. Never sent to the group.</p>'+field("Moderator notes",'<textarea id="memberNote" maxlength="2000" dir="auto" rows="5">'+esc(file.note)+'</textarea>');
     pane(title,label+fields+deskEnd(deskBtn("fileSave",trust&&live?"Apply live":"Save","primary")),back);
     wire("fileSave",async()=>{
       const data=trust?{skips:Object.keys(exemptions).filter(k=>$("f-"+k).checked)}:{note:$("memberNote").value};
@@ -111,7 +111,7 @@ async function dailySettings(){
     const times=Object.fromEntries(Array.from({length:24},(_,v)=>[v,String(v).padStart(2,"0")+":00"]));
     pane("Daily summary",'<p>Preview · Counts only</p><div class="note">'+esc(result.text)+'</div>'+
       (contact?'<p>Send privately to '+nameOf(contact.name)+' · #'+contact.id+'. Turns off at restart.</p>'+
-        field("Local time",choice("daily",state.daily??9,times))+
+        field(state.access?.signOut?"Rook time ("+esc(state.timeZone)+")":"Local time",choice("daily",state.daily??9,times))+
         '<div class="buttonRow">'+(state.daily==null?"":deskBtn("summaryOff","Turn off"))+deskBtn("summaryOn",state.daily==null?"Enable daily summary":"Save time","primary")+'</div>':
         '<p>Choose and apply a private alert contact first.</p>'),settings);
     wire("summaryOn",()=>send("daily",recipient,"settings",true,{hour:Number($("f-daily").value)}));

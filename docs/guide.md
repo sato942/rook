@@ -1,10 +1,10 @@
 # Rook user guide
 
-[Installation and first run](../README.md) · [Permissions](#which-role-does-rook-need) · [Group settings](#group-settings) · [Rules](#rules) · [Local data](#local-data)
+[Installation](install.md) · [Pair a device](install.md#use-another-device) · [Permissions](#which-role-does-rook-need) · [Group settings](#group-settings) · [Rules](#rules) · [Local data](#local-data)
 
 ## Open the inbox
 
-After setup, double-click **Start Rook.cmd**. It opens the [local inbox](http://127.0.0.1:18473/) and reuses a running instance. To stop the server, choose **Settings → Quit Rook**. Closing the browser alone leaves the bot running.
+Open **Rook** or **Start Rook.cmd** for a Windows source installation. Docker users can open the [local inbox](http://127.0.0.1:18473/) and sign in. Closing the browser leaves the bot running. To stop it, choose **Settings → Quit Rook** on the host or run `docker compose stop`.
 
 On a first launch, try the sample groups. Open **Rules**, choose **Coffee Club**, save a blocked phrase and select **Test rules**. You can also practice actions on fictional members. Demo changes disappear on reset, connection or exit.
 
@@ -16,7 +16,7 @@ Rook follows your device’s theme until you use the sun or moon button next to 
 2. In settings, create a one-time link. Open it in your own SimpleX app using the profile that manages the group. Keep the link private.
 3. Invite Rook to a regular group from SimpleX. In Rook settings, choose **Join group** for that invitation. Refresh if needed. Start with **Moderator** for spam moderation. You can also use **Settings → Create group** to create an empty SimpleX group owned by Rook. This requires confirmation and starts in Preview.
 4. Stay in **Preview**. Pick your group in **Rules** and try **Test rules**. New matches appear in **Inbox**. **Why flagged** explains what Live would do. To receive a generic reminder, choose your own contact under **Private alerts**. Rook sends at most one per minute. Leave private alerts, daily summaries and automatic replies off for a silent trial.
-5. When ready, choose **Enable live** for one group in **Settings**. Review the automatic removals and confirm. **Turn off** returns that group to Preview. Restarting turns off Live, automatic replies, private alerts and daily summaries. Your saved inbox opens offline until you choose **Connect SimpleX**.
+5. When ready, choose **Enable live** for one group in **Settings**. Review the automatic removals and confirm. **Turn off** returns that group to Preview. Restarting turns off Live, automatic replies, private alerts and daily summaries. Docker and `--connect` reconnect in Preview. Otherwise, choose **Connect SimpleX** to reconnect.
 
 Start with a private test group. Rook sees messages received by its own profile. It does not scan old conversations on startup. The interface shows local SDK state. It cannot prove delivery to every group device.
 
@@ -62,7 +62,7 @@ Open a section to read the current values from Rook’s SimpleX profile. Reopen 
 
 This integration targets ordinary SimpleX groups. Channels, business chats and other profiles’ device settings, contacts, invitation links and wallpaper files remain separate. Local changes affect the bot profile only. Changing retention or clearing its chat can remove originals needed for pending reviews. Group deletion is irreversible. A posting ban hides posts while the member stays. Removal does not impose a timed rejoin restriction.
 
-Member reports and Chat with admins show their current state as read-only. Receipts are unavailable over the client’s 20-member limit. Choose **Advanced → Chat appearance → Custom** to change profile colors or upload a wallpaper. Rook uses a warm monochrome copy under `state/wallpapers/`. Old copies can remain there after replacement. Changes to chat list names, order or deletion apply across Rook’s profile.
+Member reports and Chat with admins show their current state as read-only. Receipts are unavailable over the client’s 20-member limit. Choose **Advanced → Chat appearance → Custom** to change profile colors or upload a wallpaper. Rook uses a warm monochrome copy in the profile’s `wallpapers/` folder. Old copies can remain there after replacement. Changes to chat list names, order or deletion apply across Rook’s profile.
 
 In Settings you can also create an incognito group, decline an invitation, check a group link before joining, or delete the local conversation for a past group. These setup actions are separate from moderation. Joining or creating a group starts it in Preview. Deleting the group can also remove Rook’s local conversation. **Save text copy** in the deletion dialog downloads available message text first, excluding files, deleted posts, reports and support chats. Check the file before deleting.
 
@@ -84,7 +84,7 @@ Choose **Group → Automatic replies**. Set the text for `/rules`, `/faq`, `/lin
 
 Rook matches a complete command in a fresh group text message. It ignores private chats, quotes, forwarded posts, edits and its own messages. It limits replies to one per member every 10 seconds and one per group every two seconds. It skips commands flagged by moderation. Typed commands work without publishing buttons. Publishing or updating the shared SimpleX menu requires Owner and Live.
 
-**Settings → Daily summary** previews the past 24 hours across groups. Choose a private alert contact first. The optional summary uses local computer time and contains counts only. Changing or disabling the alert contact turns off delivery.
+**Settings → Daily summary** previews the past 24 hours across groups. Choose a private alert contact first. The optional summary uses the time zone of the computer or container running Rook and contains counts only. Changing or disabling the alert contact turns off delivery.
 
 ## Rules
 
@@ -172,17 +172,17 @@ Choose **Review → View profile** to check the person. **Allow this name** appl
 
 - **Inbox** collects flagged posts and member reports. Reports target the quoted post. **Keep** closes a case locally. For linked reports, choose the archive audience or close just the review. Reopen it from **Activity**. Manual removal requires Live and confirmation.
 - **Members** opens a searchable list. You can also click an author in the inbox. **Warn in group** sends a public mention. **Add strike** is a private record you can undo. Strikes never trigger a ban automatically.
-- **Member history** shows recent actions and reviews. **Private notes** stay on this computer. **Trust this member** skips only the selected rules for this membership. Reports are always checked. You can forgive a warning, undo the last strike, reset escalation or lift a Rook ban in Live. Removing a member or a post cannot be undone.
+- **Member history** shows recent actions and reviews. **Private notes** stay in Rook and are visible to paired devices. **Trust this member** skips only the selected rules for this membership. Reports are always checked. You can forgive a warning, undo the last strike, reset escalation or lift a Rook ban in Live. Removing a member or a post cannot be undone.
 - **Ban posts** hides posts from the group for 5 minutes, 1 hour, 1 day, 7 days or until lifted. The person stays in the group. Rook uses [SimpleX group blocking](https://simplex.chat/docs/guide/secret-groups.html#blocking-members). It does not prevent rejoining.
 - Timers survive a restart. **Unblock due** means Live must be running and connected to lift the ban. Rook retries overdue lifts and leaves blocks set by other moderators alone.
 - For automatic and Inbox removal, Rook checks roles and recent originals (up to 200 items). Messages checks selected posts individually. Automatic rules and Inbox removals skip privileged authors, private conversations, support threads, business chats and channels. Check SimpleX before retrying any unconfirmed action.
 
 ## Local data
 
-Protect the entire `state/` directory. It contains Rook’s SimpleX identity, keys, contacts and chat databases alongside the inbox. Back it up while Rook is stopped. Deleting it loses the bot identity. No custom database passphrase is configured. Use a trusted, single-user computer with access controls.
+Protect the entire [profile folder](install.md#keep-your-profile). It contains Rook’s SimpleX identity, keys, contacts and chat databases alongside the inbox. Back it up while Rook is stopped. Deleting it loses the bot identity. No custom database passphrase is configured. Use a trusted computer with access controls.
 
 Rook keeps inbox entries for seven days after their last change and member activity for seven days. Activity shows up to 300 recent member actions. Join times expire after 30 days. Rules, saved commands, notes, name and trust exceptions and ban timers persist. Rook retains a fingerprint of each current name conflict to avoid repeated actions. Warning and strike counts persist until forgiven or expired. SimpleX manages its own chat databases separately.
 
-The browser loads local assets. Links in flagged messages are displayed as text. The server checks the host, origin and session token for changes. Other software or users on this computer can still reach the interface. Keep it on loopback. Never expose the port through a proxy, public tunnel or port forward.
+Links in flagged messages are displayed as text. The server checks the host, origin and session token for changes. Other software or users on this computer can still reach the local interface. Keep that port on loopback. Use [device pairing](install.md#use-another-device) for access over HTTPS. Paired devices can read the same private notes and reviews.
 
-If you used Scout, keep the original database filenames inside `state/`. Rook uses the same profile and records. Reconnecting preserves the saved SimpleX name and picture.
+If you used Scout, keep the original database filenames when moving your profile. Rook uses the same profile and records. Reconnecting preserves the saved SimpleX name and picture.

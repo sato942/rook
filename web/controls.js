@@ -80,7 +80,7 @@ const groupLabelsUI={
 function groupPage(g){
   $("foot").innerHTML=icon("shield")+(demo()?"Demo only. No group is changed.":g.live?"Changes require confirmation.":"Preview · View settings without changes.");
   if(!state.requires?.profile){
-    $("list").innerHTML='<div class="empty">'+icon("settings")+'<h2>Restart Rook to load group settings</h2><p>Quit in Settings, then run Start Rook and reconnect in Preview. Check private alerts after restarting.</p></div>';
+    $("list").innerHTML='<div class="empty">'+icon("settings")+'<h2>Restart Rook to load group settings</h2><p>Restart Rook on the host and reconnect in Preview. Check private alerts after restarting.</p></div>';
     return;
   }
   const row=(k,desc,symbol)=>{
@@ -202,7 +202,7 @@ function showProblem(message){
 }
 async function query(op,id,extra={}){
   const token=state.token;
-  const response=await fetch("/api/action",{method:"POST",headers:{"Content-Type":"application/json","X-Rook":token},
+  const response=await rookFetch("/api/action",{method:"POST",headers:{"Content-Type":"application/json","X-Rook":token},
     body:JSON.stringify({op,id,...extra})});
   const body=await response.json();
   if(!response.ok)throw Error(body.message||"Try again.");

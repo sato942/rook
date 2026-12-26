@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "Rook · SimpleX moderation",
+  "short_name": "Rook",
+  "description": "Moderate your SimpleX groups with your own Rook server.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#20201f",
+  "theme_color": "#20201f",
+  "icons": [
+    {"src":"/icon-192.png","type":"image/png","sizes":"192x192","purpose":"any"},
+    {"src":"/icon-512.png","type":"image/png","sizes":"512x512","purpose":"any"},
+    {"src":"/icon-512.png","type":"image/png","sizes":"512x512","purpose":"maskable"}
+  ]
+}

@@ -2,11 +2,21 @@
 
 Rook helps you moderate SimpleX groups from a local web inbox. Review flagged posts, handle reports and set rules for each group. You can try the entire interface with sample messages before connecting a bot.
 
-**[v0.1.0-beta.2](https://github.com/sato942/rook/tree/v0.1.0-beta.2)** · Windows x64 · Python 3.11 or later · [AGPL-3.0-only](LICENSE)
+**[Download Beta 3](https://github.com/sato942/rook/releases/tag/v0.1.0-beta.3)** · [Installation guide](docs/install.md) · [AGPL-3.0-only](LICENSE)
 
 ![Rook’s demo inbox with sample posts from Coffee Club and Design Circle](docs/inbox.png)
 
-## Try the demo
+## Get started
+
+Run Rook on **one computer**. Open the inbox there or [pair a phone](docs/install.md#use-another-device). The computer running Rook needs to stay on.
+
+- **Desktop** — [Choose a Windows, macOS or Linux build](docs/install.md#desktop). Extract the full archive and open **Rook**.
+- **Always on** — [Use Docker](docs/install.md#docker) on a server you control.
+- **Python** — [Install the wheel](docs/install.md#python) or use the Windows source steps below.
+
+**Already using Rook?** Stop the old copy and [keep your profile](docs/install.md#keep-your-profile) before changing how you run it.
+
+## Try the demo from Windows source
 
 Extract the source into its own folder. Open PowerShell there and run these commands once.
 
@@ -26,8 +36,8 @@ Choose **Why flagged** under a message, then **Keep**. Open **Activity** to see 
 
 ## Connect a group
 
-1. Run `.\.venv\Scripts\python.exe -m simplex_chat install` once to download the native SimpleX library.
-2. Double-click **Start Rook.cmd**, then choose **Connect SimpleX → Start in preview**.
+1. Open **Rook**. For the Windows source setup, run `.\.venv\Scripts\python.exe -m simplex_chat install` once, then double-click **Start Rook.cmd**.
+2. Choose **Connect SimpleX → Start in preview**. Skip this if Docker already connected.
 3. Create a one-time link and open it privately in your own SimpleX app. Rook uses a separate profile on this computer.
 4. Invite Rook to a private test group as **Moderator**. Accept the invitation in Rook’s settings.
 5. Open **Rules → Test rules** to see what would happen to a sample message.
@@ -42,9 +52,9 @@ Choose **Why flagged** under a message, then **Keep**. Open **Activity** to see 
 
 ## Privacy
 
-Keep `state/` private. It holds identity keys, chat databases, reviews and notes. Back it up with Rook stopped. Anyone with access to your computer may be able to use the local interface. Keep the server on loopback.
+Protect the [profile folder](docs/install.md#keep-your-profile). It holds identity keys, chat databases, reviews and notes. Back it up with Rook stopped. Keep the local port private. Remote access is off by default.
 
-Closing the browser leaves Rook running. Use **Settings → Quit Rook** to stop it.
+Closing the browser leaves Rook running. Use **Settings → Quit Rook** on the host or `docker compose stop`.
 
 [Read the guide](docs/guide.md) for roles, filters, bans, replies and data retention. [Development notes](docs/development.md) cover testing and packaging.
 

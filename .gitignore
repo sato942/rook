@@ -10,6 +10,12 @@ state/
 .env.*
 *.pem
 *.key
+*.crt
+*.pfx
+*.p12
+/certs/
+*.whl
+*.egg-info/
 rook-group-*.txt
 group-link.png
 

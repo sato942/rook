@@ -244,6 +244,20 @@ h3 {font-size:16px;letter-spacing:-.25px;font-weight:650}
 .about a {color:var(--accent);font-weight:600;text-underline-offset:3px}
 .about a:hover {color:var(--ink)}
 .about small {font-size:12.5px}
+.accountActions {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pairDevice {display:grid;justify-items:center;gap:10px;margin:18px 0;overflow-wrap:anywhere}
+.pairDevice img {border-radius:8px;max-width:100%;height:auto}
+.pairDevice strong {padding:11px;background:var(--subtle);border-radius:9px;font:600 17px monospace;text-align:center;user-select:all}
+body.welcome {display:grid;grid-template-columns:minmax(0,1fr);place-items:center;padding:20px}
+.welcome main {width:min(100%,390px);padding:clamp(21px,5vw,32px);border:1px solid var(--line);background:var(--surface);border-radius:18px}
+.welcome .brand {margin:0 0 30px;padding:0}
+.welcome h1 {font-size:24px;margin:0 0 10px}
+.welcome p {line-height:1.5;color:var(--detail);margin-bottom:21px}
+.welcome a {color:var(--accent);font-weight:600}
+.welcome input {font:16px monospace;margin:8px 0 16px;min-height:44px;width:100%;background:var(--subtle);color:var(--ink);padding:9px 10px;border:1px solid var(--edge);border-radius:9px}
+.welcome label {font-weight:600}
+.welcome button {min-height:44px;width:100%}
+.welcome #error {color:var(--red)}
 /* Form footers, adjacent actions and label/control pairs in dialogs. */
 #panel {container-type:inline-size}
 #panel .end {flex-wrap:wrap;align-items:stretch;gap:10px;margin-top:20px}

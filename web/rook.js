@@ -2,6 +2,17 @@
 "use strict";
 const $ = id => document.getElementById(id);
 let modal;
+let installation;
+window.addEventListener("beforeinstallprompt",event=>{
+  event.preventDefault();
+  installation=event;
+  if(document.getElementById("installApp"))$("installApp").hidden=false;
+});
+window.addEventListener("appinstalled",()=>{
+  installation=null;
+  if($("installApp"))$("installApp").hidden=true;
+});
+window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
 
 // Apply the saved choice before the stylesheet paints the first frame.
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
@@ -205,7 +216,7 @@ function renderCard(r) {
   </article>`;
 }
 function render() {
-  const error = offline?"Local server unavailable. Start Rook to reconnect.":state?.error;
+  const error = offline?"Can’t reach Rook. Check your connection and make sure Rook is running.":state?.error;
   $("warning").hidden = !error;
   $("warning").textContent = error || "";
   if (!state) return;
@@ -305,7 +316,12 @@ function dialog(title,body,view="") {
       <a href="/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0-only</a></div>
     <small>Rook ${esc(state.version)} · © 2026 Rook contributors · No warranty</small>
   </div>` : "";
-  const quit=view==="settings" ? '<hr>'+about+button("quit","Quit Rook","plain") : "";
+  const account=state?.access;
+  const access='<button id="installApp" data-action="install" '+(installation?"":"hidden")+'>Install Rook</button>'+
+    (account?.canPair?button("devices","Pair device"):"")+
+    (account?.signOut?button("signOut","Sign out","plain"):"")+
+    (account?.signOut?"":button("quit","Quit Rook","plain"));
+  const quit=view==="settings" ? '<hr>'+about+'<div class="accountActions">'+access+'</div>' : "";
   $("panel").oninput=null;
   $("panel").innerHTML=body+quit+'<div class="note warn" id="problem" role="alert" hidden></div>';
   if(!modal.open) modal.showModal();
@@ -379,11 +395,38 @@ function confirmRemoval(id) {
   modal.dataset.fullDelete=String(!!g?.fullDelete);
 }
 let generation=0;
+function returnToLogin(){
+  stopped=true;
+  generation++;
+  document.body.hidden=true;
+  if(modal?.open)modal.close();
+  location.replace("/");
+}
+async function rookFetch(path, options) {
+  const response=await fetch(path, options);
+  if(response.status===401){
+    returnToLogin();
+    throw new Error("Sign in again.");
+  }
+  return response;
+}
+async function pairDevice(){
+  try{
+    const pairing=await query("pairDevice",null);
+    dialog("Pair a device",'<p>Scan with your other device or open the address below.</p>'+
+      '<div class="pairDevice"><img width="164" height="164" src="'+esc(pairing.qr)+'" alt="Rook address">'+
+      '<span>'+esc(pairing.url)+'</span><strong id="deviceCode">'+esc(pairing.code)+'</strong></div>'+
+      '<p>Enter this code within 5 minutes. Only pair devices you trust. They get full moderation access.</p>'+
+      '<div class="end">'+button("revokeDevices","Disconnect all","plain")+button("settings","Done","primary")+'</div>');
+    const el=$("deviceCode");
+    setTimeout(()=>{if(el.isConnected)el.textContent="Code expired"},pairing.seconds*1000);
+  }catch(e){showProblem(e.message)}
+}
 async function poll() {
   if (busy||stopped) return;
   const check=++generation;
   try {
-    const response=await fetch("/api/state");
+    const response=await rookFetch("/api/state");
     if(!response.ok) throw Error();
     const next=await response.json();
     if(check!==generation) return;
@@ -394,7 +437,7 @@ async function poll() {
     state=next; offline=false; render();
     if(updatePanel) settings();
   } catch {
-    if(check===generation){offline=true;render()}
+    if(!stopped&&check===generation){offline=true;render()}
   }
 }
 async function send(op,id,after,confirm=false,extra={}) {
@@ -412,7 +455,7 @@ async function send(op,id,after,confirm=false,extra={}) {
   if(pressed?.tagName==="BUTTON") pressed.disabled=true;
   try {
     const version=op==="remove"?Number(modal.dataset.version):state.cases.find(r=>r.id===id)?.revision;
-    const response=await fetch("/api/action",{method:"POST",headers:{"Content-Type":"application/json","X-Rook":state.token},body:JSON.stringify({op,id,confirm,version,...extra})});
+    const response=await rookFetch("/api/action",{method:"POST",headers:{"Content-Type":"application/json","X-Rook":state.token},body:JSON.stringify({op,id,confirm,version,...extra})});
     const next=await response.json();
     if(!response.ok) throw new Error(next.message);
     if(op==="quit"){
@@ -421,7 +464,7 @@ async function send(op,id,after,confirm=false,extra={}) {
       document.title="Rook stopped";
       document.querySelector(".toptools").remove();
       document.querySelector("nav").remove();
-      document.querySelector("main").innerHTML='<section class="empty">'+icon("shield")+'<h2>Rook stopped</h2><p>You can close this tab. Run Start Rook to open the inbox again.</p></section>';
+      document.querySelector("main").innerHTML='<section class="empty">'+icon("shield")+'<h2>Rook stopped</h2><p>You can close this tab. Launch Rook to open the inbox again.</p></section>';
       return;
     }
     if(next.token!==state.token){openCases.clear(); group="";tab="pending";lastRender="";resetTools()}
@@ -439,6 +482,7 @@ async function send(op,id,after,confirm=false,extra={}) {
   }
 }
 document.addEventListener("DOMContentLoaded", () => {
+  if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
   modal = document.querySelector("dialog");
   $("settings").innerHTML = icon("settings");
   $("close").innerHTML = icon("close");
@@ -485,6 +529,25 @@ document.addEventListener("click",async e=>{
       if(!groupView()||!joinedGroups().some(g=>g.id===id))return;
       resetTools();toolGroup=String(id);render();$(tab).focus();break;
     case "settings": settings();break;
+    case "install":{
+      const offer=installation;
+      installation=null;b.hidden=true;
+      if(offer)await offer.prompt();
+      break;
+    }
+    case "devices": await pairDevice();break;
+    case "revokeDevices":
+      dialog("Disconnect all devices?","<p>Remote sessions and the pairing code will expire. This local window stays open.</p>"+
+        '<div class="end">'+cancel+button("confirmRevoke","Disconnect all","primary")+'</div>');break;
+    case "confirmRevoke":
+      try{await query("revokeDevices",null,{confirm:true});settings();toast("Remote devices disconnected")}
+      catch(err){showProblem(err.message)}break;
+    case "signOut":
+      try{
+        const response=await rookFetch("/api/logout",{method:"POST"});
+        if(!response.ok)throw Error();
+        returnToLogin();
+      }catch{showProblem("Couldn’t sign out. Check your connection.")}break;
     case "setup": setup();break;
     case "quit": dialog("Quit Rook?","<p>Stop the local server and any active moderation. Your real inbox and SimpleX identity stay on this computer.</p>"+'<div class="end">'+cancel+button("confirmQuit","Quit Rook","primary")+'</div>');break;
     case "confirmQuit": await send("quit",null,null,true);break;

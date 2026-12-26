@@ -7,8 +7,10 @@ from contextlib import suppress
 from datetime import datetime, timezone, timedelta
 import json
 import logging
+import os
 from pathlib import Path
 import secrets
+import signal
 import time
 
 from aiohttp import web
@@ -23,9 +25,12 @@ from desk import Desk
 from rules import NAME_RULES, needs_admin, signature
 from replies import Replies, SPEAKERS
 from project import SOURCE_OFFER, SOURCE_URL, VERSION
+from rook_runtime import ROOT, check_runtime, data_directory, native_setup
+from rook_access import Access, issue_local_code
+from yarl import URL
 
-ROOT = Path(__file__).resolve().parent
-STATE = ROOT / "state"
+native_setup()
+STATE = data_directory()
 ROOK_IMAGE = "data:image/png;base64," + base64.b64encode((ROOT / "web" / "rook-profile.png").read_bytes()).decode("ascii")
 LOG = logging.getLogger("rook")
 GROUP_EVENTS = {"contactConnected", "contactDeletedByContact", "receivedGroupInvitation",
@@ -114,7 +119,7 @@ class Rook:
             self.mod = Moderator(samples())
             self.mod.groups.update({1: {"name": "Coffee Club"}, 2: {"name": "Design Circle"}})
         else:
-            self.folder.mkdir(exist_ok=True, mode=0o700)
+            self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             self.mod = Moderator(Inbox(self.folder / "reviews.sqlite3"))
         self.groups = self.mod.groups
         self.members = Members(self.mod, self.demo)
@@ -465,31 +470,35 @@ class Rook:
         self.mod.inbox.db.close()
 
 
-def make_app(rook, port):
-    host = f"127.0.0.1:{port}"
+def make_app(rook, port, access=None):
+    access = access or Access(port)
 
     @web.middleware
     async def local(request, handler):
-        if request.host != host or request.headers.get("Origin", "http://" + host) != "http://" + host:
-            raise web.HTTPForbidden()
-        if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
-            raise web.HTTPForbidden()
-        response = await handler(request)
+        response = await access.gate(request, handler)
         response.headers.update({
             "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+            "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
             "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
         })
         return response
 
     async def static(request):
-        return web.FileResponse(ROOT / "web" / (request.path[1:] or "index.html"))
+        response = web.FileResponse(ROOT / "web" / (request.path[1:] or "index.html"))
+        if request.path.endswith(".webmanifest"):
+            response.content_type = "application/manifest+json"
+        return response
 
     async def license_text(request):
         return web.Response(text=(ROOT / "LICENSE").read_text(encoding="utf-8"), content_type="text/plain")
 
     async def state(request):
-        return web.json_response(rook.state())
+        zone = datetime.now().astimezone().strftime("UTC%z")
+        return web.json_response(dict(rook.state(), access=access.describe(request),
+                                      timeZone=zone[:-2] + ":" + zone[-2:]))
+
+    async def health(request):
+        return web.Response(text="OK")
 
     async def thumbnail(request):
         # Read only the small image preview already delivered by SimpleX.
@@ -527,8 +536,26 @@ def make_app(rook, port):
         if not isinstance(data, dict) or (data.get("id") is not None and type(data["id"]) is not int):
             raise web.HTTPBadRequest()
         async with rook.lock:
-            if not secrets.compare_digest(request.headers.get("X-Rook", request.headers.get("X-Scout", "")), rook.token):
+            # Access may have been revoked while this action was waiting.
+            if not access.authorized(request):
+                return web.json_response({"message": "Sign in again."}, status=401)
+            token = request.headers.get("X-Rook", request.headers.get("X-Scout", ""))
+            if not token.isascii() or not secrets.compare_digest(token, rook.token):
                 return web.json_response({"message": "Session changed. Refresh this page."}, status=403)
+            op = data.get("op")
+            if access.container and op == "quit":
+                return web.json_response({"message": "Stop Rook with Docker Compose."}, status=403)
+            if request.secure and op in ("quit", "pairDevice", "revokeDevices"):
+                return web.json_response({"message":"Use the local Rook window."}, status=403)
+            if op in ("pairDevice", "revokeDevices"):
+                if not access.origin:
+                    raise web.HTTPForbidden()
+                if op == "pairDevice":
+                    return web.json_response({"result": access.pair()})
+                if data.get("confirm") is not True:
+                    raise web.HTTPBadRequest()
+                access.revoke()
+                return web.json_response({"result":True})
             try:
                 result = await rook.action(data)
             except ReviewError as exc:
@@ -538,7 +565,7 @@ def make_app(rook, port):
                 return web.json_response({"message": "SimpleX could not complete that action. Refresh and check the group."}, status=502)
             if result is not None:
                 return web.json_response({"result":result})
-            return web.json_response(rook.state())
+            return await state(request)
 
     async def prune():
         next_prune = 0
@@ -567,9 +594,11 @@ def make_app(rook, port):
 
     app = web.Application(middlewares=[local], client_max_size=650000)
     app.cleanup_ctx.append(lifecycle)
-    for route in ["/", "/rook.css", "/rook.js", "/controls.js", "/tools.js", "/groups.js", "/desk.js", "/rook.svg"]:
+    for route in ["/", "/rook.css", "/rook.js", "/controls.js", "/tools.js", "/groups.js", "/desk.js",
+                  "/rook.svg", "/login.js", "/app.webmanifest", "/icon-192.png", "/icon-512.png", "/sw.js", "/offline.html"]:
         app.router.add_get(route, static)
     app.router.add_get("/LICENSE", license_text)
+    app.router.add_get("/health", health)
     app.router.add_get("/api/state", state)
     app.router.add_get(r"/api/thumbnail/{id:\d+}", thumbnail)
     app.router.add_post("/api/action", action)
@@ -595,12 +624,13 @@ async def run(options):
     import webbrowser
     from aiohttp import ClientConnectorError, ClientError, ClientSession
 
-    url = f"http://127.0.0.1:{options.port}/"
+    access, tls = Access.configure(options)
+    url = access.local + "/"
     if options.open:
         try:
             async with ClientSession() as session:
                 async with session.get(url+"api/state", allow_redirects=False, timeout=2) as res:
-                    if res.status != 200 or not can_reopen(options, await res.json()):
+                    if tls or res.status != 200 or not can_reopen(options, await res.json()):
                         raise SystemExit(f"Port {options.port} is in use. Close the other instance or choose another --port.")
                     webbrowser.open(url)
                     return
@@ -608,13 +638,18 @@ async def run(options):
             pass
         except (TimeoutError, ValueError, ClientError) as exc:
             raise SystemExit(f"Could not check port {options.port}. Try another --port.") from exc
-    demo = options.demo or (not options.connect and not (STATE / "reviews.sqlite3").exists())
-    rook = Rook(STATE, demo, demo_only=options.demo_only)
-    runner = web.AppRunner(make_app(rook, options.port), access_log=None)
+    folder = getattr(options, "data_dir", None) or STATE
+    demo = options.demo or (not options.connect and not (folder / "reviews.sqlite3").exists())
+    rook = Rook(folder, demo, demo_only=options.demo_only)
+    runner = web.AppRunner(make_app(rook, options.port, access), access_log=None)
     await runner.setup()
     try:
         try:
-            await web.TCPSite(runner, "127.0.0.1", options.port).start()
+            bind = "0.0.0.0" if access.container else "127.0.0.1"
+            await web.TCPSite(runner, bind, options.port).start()
+            if tls:
+                await web.TCPSite(runner, "0.0.0.0", URL(access.origin).port, ssl_context=tls).start()
+                print(f"Remote access: {access.origin} · Pair in local Settings", flush=True)
         except OSError as exc:
             raise SystemExit(f"Cannot listen on {url} Try another --port.") from exc
         print(f"Rook is running at {url}", flush=True)
@@ -622,18 +657,46 @@ async def run(options):
             rook.connect()
         if options.open:
             webbrowser.open(url)
+        with suppress(NotImplementedError):
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, rook.shutdown.set)
         await rook.shutdown.wait()
     finally:
         await runner.cleanup()
 
 
-if __name__ == "__main__":
+def main(*, desktop=True):
     parser = argparse.ArgumentParser()
+    parser.add_argument("--version", action="version", version="Rook " + VERSION)
+    parser.add_argument("--check-runtime", action="store_true", help="Load the SimpleX library without connecting")
+    parser.add_argument("--data-dir", type=Path, help="Private profile folder (overrides ROOK_DATA_DIR)")
+    parser.add_argument("--remote-url", help="Opt in to a second listener, e.g. https://rook.example:8443")
+    parser.add_argument("--tls-cert", type=Path, help="PEM certificate chain for remote access")
+    parser.add_argument("--tls-key", type=Path, help="PEM private key for remote access")
+    parser.add_argument("--pair-local", action="store_true", help="Generate a one-time code inside the running container")
     parser.add_argument("--port", type=int, default=18473)
-    parser.add_argument("--open", action="store_true", help="Open Rook in the default browser")
+    browser = parser.add_mutually_exclusive_group()
+    browser.add_argument("--open", action="store_true", default=desktop, help="Open the default browser")
+    browser.add_argument("--headless", dest="open", action="store_false", help="Run without opening the browser")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--connect", action="store_true", help="Start SimpleX in preview mode")
     mode.add_argument("--demo", action="store_true", help="Use isolated sample data even after setup")
     mode.add_argument("--demo-only", action="store_true", help="In-memory sample groups with SimpleX disabled")
+    options = parser.parse_args()
+    if options.pair_local:
+        if os.environ.get("ROOK_CONTAINER") != "1":
+            parser.error("--pair-local is only for the running Rook container.")
+        print(issue_local_code(Path("/tmp/rook-local.code")))
+        return
+    if options.check_runtime:
+        check_runtime()
+        return
+    if not 1 <= options.port <= 65535:
+        parser.error("Choose a port from 1 to 65535.")
+    if options.data_dir:
+        options.data_dir = options.data_dir.expanduser().resolve()
     with suppress(KeyboardInterrupt):
-        asyncio.run(run(parser.parse_args()))
+        asyncio.run(run(options))
+
+
+if __name__ == "__main__":
+    main(desktop=False)
