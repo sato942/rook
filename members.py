@@ -4,20 +4,22 @@ import time
 import json
 
 from moderation import ACTIVE, BURST_SECONDS, ORDINARY, ReviewError, fingerprint, group_name, label
-from rules import DURATIONS, RULE_KEYS, post_duration
+from rules import DURATIONS, RULE_KEYS, next_offense, post_duration
 
 
 ACTIONS = {"warn", "strike", "undo", "unwarn", "resetSteps", "ban", "lift"}
 WARNINGS = {
     "words": "Please avoid blocked words and phrases in this group.",
     "sites": "Please only share links to sites allowed in this group.",
+    "links": "Please avoid sharing links in this group.",
     "lure": "Please avoid posting suspicious promotional links.",
     "rate": "Please slow down. You’ve reached this group’s message limit.",
     "new": "Please wait before sharing links or attachments as a new member.",
     "media": "Please follow this group’s attachment rules.",
     "flood": "Please avoid posting the same message repeatedly.",
     "similar": "Please avoid repeating messages with small changes.",
-    "raid": "Please wait before sharing links or attachments during the current join surge.",
+    "raid": "Temporary posting wait during a join surge.",
+    "coordinated": "Matching messages from different members.",
 }
 
 
@@ -48,7 +50,7 @@ class Members:
                 PRIMARY KEY(gid,mid,identity)
             );
             CREATE TABLE IF NOT EXISTS discipline (
-                id INTEGER PRIMARY KEY, gid INTEGER, mid INTEGER, kind TEXT, stamp REAL
+                id INTEGER PRIMARY KEY, gid INTEGER, mid INTEGER, kind TEXT, stamp REAL, source TEXT
             );
             CREATE INDEX IF NOT EXISTS discipline_member ON discipline(gid,mid,kind);
             CREATE TABLE IF NOT EXISTS member_history (
@@ -56,6 +58,9 @@ class Members:
                 action TEXT, detail TEXT, stamp REAL
             );
         """)
+        # Old offenses remain shared. Never guess the rule from a member's other posts.
+        if "source" not in {r["name"] for r in self.db.execute("PRAGMA table_info(discipline)")}:
+            self.db.execute("ALTER TABLE discipline ADD COLUMN source TEXT")
         if "case_id" not in {r["name"] for r in self.db.execute("PRAGMA table_info(member_history)")}:
             self.db.execute("ALTER TABLE member_history ADD COLUMN case_id INTEGER")
         if "name_block" not in {r["name"] for r in self.db.execute("PRAGMA table_info(moderation_members)")}:
@@ -78,7 +83,7 @@ class Members:
         return self.db.execute("SELECT * FROM moderation_members WHERE gid=? AND mid=?", (gid, mid)).fetchone()
 
     def history(self):
-        # Only standalone warnings need the details here. Removals have their own case card.
+        # Actions that leave the post in place need its details. Removals have their own case card.
         rows = self.db.execute("""SELECT h.*, c.matches FROM member_history h
                                   LEFT JOIN cases c ON c.id=h.case_id AND c.gid=h.gid AND c.mid=h.mid AND c.status='handled'
                                   ORDER BY h.id DESC LIMIT 300""")
@@ -115,10 +120,17 @@ class Members:
         return visible, [e for e in events if e["case_id"] not in folded]
 
     def stats(self):
-        return [dict(r) for r in self.db.execute(
-            """SELECT gid,mid,name,room,strikes,warnings,until,revision,name_block IS NOT NULL AS renameBlock,
-            (SELECT count(*) FROM discipline d WHERE d.gid=m.gid AND d.mid=m.mid AND kind='step') AS steps
-            FROM moderation_members m""")]
+        members = {(r["gid"],r["mid"]):dict(r, steps=0, ruleSteps={}) for r in self.db.execute(
+            """SELECT gid,mid,name,room,strikes,warnings,until,revision,name_block IS NOT NULL AS renameBlock
+            FROM moderation_members""")}
+        for gid,mid,source,n in self.db.execute("""SELECT gid,mid,source,count(*) FROM discipline
+                WHERE kind='step' GROUP BY gid,mid,source"""):
+            person = members.get((gid,mid))
+            if person is not None:
+                person["steps"] += n
+                if source:
+                    person["ruleSteps"][source] = n
+        return list(members.values())
 
     def options(self,gid,mid,key):
         row=self.db.execute("SELECT * FROM member_options WHERE gid=? AND mid=? AND identity=?",
@@ -147,8 +159,8 @@ class Members:
         skips=data.get("skips",current["skips"])
         if not isinstance(note,str) or len(note)>2000:
             raise ReviewError("Keep notes under 2,000 characters.")
-        if (not isinstance(skips,list) or len(skips)>9 or
-                any(k not in ("words","sites","rate","new","media","flood","similar","raid","lure") for k in skips)):
+        if (not isinstance(skips,list) or len(skips)>len(WARNINGS) or
+                any(not isinstance(k, str) or k not in WARNINGS for k in skips)):
             raise ReviewError("Check the selected rules.")
         if skips!=current["skips"]:
             if (gid in self.mod.live)!=(data.get("confirm") is True):
@@ -206,17 +218,22 @@ class Members:
                             (gid, mid))
             self.log(gid, mid, row["name"], row["room"], "external", "Block changed in SimpleX.")
 
-    def mark(self,gid,mid,kind):
-        self.db.execute("INSERT INTO discipline(gid,mid,kind,stamp) VALUES(?,?,?,?)",(gid,mid,kind,time.time()))
+    def mark(self,gid,mid,kind,source=None):
+        self.db.execute("INSERT INTO discipline(gid,mid,kind,stamp,source) VALUES(?,?,?,?,?)",
+                        (gid,mid,kind,time.time(),source))
 
     def age(self,now):
         for gid,(config,_) in self.mod.rules.saved.items():
+            offense_days=config.get("offense_days",7)
+            if offense_days:
+                self.db.execute("DELETE FROM discipline WHERE gid=? AND kind='step' AND stamp<=?",
+                                (gid,now-offense_days*86400))
             days=config.get("expire_days",0)
             if not days:
                 continue
             cutoff=now-days*86400
             stale=self.db.execute("""SELECT mid, SUM(kind='warn') AS w, SUM(kind='strike') AS s
-                FROM discipline WHERE gid=? AND stamp<=? GROUP BY mid""",(gid,cutoff)).fetchall()
+                FROM discipline WHERE gid=? AND kind IN ('warn','strike') AND stamp<=? GROUP BY mid""",(gid,cutoff)).fetchall()
             if not stale:
                 continue
             self.db.execute("BEGIN")
@@ -225,7 +242,7 @@ class Members:
                     self.db.execute("""UPDATE moderation_members SET warnings=max(0,warnings-?),
                         strikes=max(0,strikes-?),revision=revision+1 WHERE gid=? AND mid=?""",
                         (r["w"],r["s"],gid,r["mid"]))
-                self.db.execute("DELETE FROM discipline WHERE gid=? AND stamp<=?",(gid,cutoff))
+                self.db.execute("DELETE FROM discipline WHERE gid=? AND kind IN ('warn','strike') AND stamp<=?",(gid,cutoff))
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")
@@ -239,23 +256,37 @@ class Members:
             (now, case_id, gid, mid, gid, mid, now - BURST_SECONDS))
         return result.rowcount == 1
 
-    async def escalate(self,gid,author,case_id):
+    def post_check(self, gid, rule):
+        def verify(info, people, member):
+            if (member.get("blockedByAdmin") is not False or member.get("memberStatus") not in ACTIVE
+                    or rule in self.exemptions(gid, member)):
+                raise ReviewError("Member status changed.")
+        return verify
+
+    async def escalate(self,gid,author,case_id,source,*,warning_kind=None):
         mid=author["groupMemberId"]
         config,_=self.mod.rules.get(gid)
         row=self.find(gid,mid)
         if gid not in self.mod.live or not config["escalate"] or (row and row["until"] is not None):
             return
-        count,last=self.db.execute("SELECT count(*),max(stamp) FROM discipline WHERE gid=? AND mid=? AND kind='step'",
-                                   (gid,mid)).fetchone()
-        if last and time.time()-last<BURST_SECONDS:
+        now=time.time()
+        cutoff=now-config["offense_days"]*86400 if config["offense_days"] else 0
+        # Only the count is scoped. The last offense always covers every rule in the group.
+        count,last=self.db.execute("""SELECT count(CASE WHEN ? OR source=? THEN 1 END),max(stamp)
+                                     FROM discipline WHERE gid=? AND mid=? AND kind='step' AND stamp>?""",
+                                   (config["escalation_mode"]=="shared",source,gid,mid,cutoff)).fetchone()
+        step=next_offense(config,source,count,last,now)
+        if not step:
             return  # One burst can advance at most one step.
         name,room=label(author),self.mod.groups[gid]["name"]
+        rule = RULE_KEYS.get(warning_kind, warning_kind)
+        verify = self.post_check(gid, rule) if rule else None
         try:
             key=identity(author)
             if row and row["identity"]!=key or author.get("blockedByAdmin") is not False:
                 raise ReviewError("Check member status.")
-            if count>=2 and config["kick"]:
-                fresh,_=await self.mod.checked_author(gid,mid,"kick")
+            if step=="kick":
+                fresh,_=await self.mod.checked_author(gid,mid,"kick",verify=verify)
                 if identity(fresh)!=key or fresh.get("blockedByAdmin") is not False:
                     raise ReviewError("Membership changed.")
                 removed=await self.mod.api.api_remove_members(gid,[mid],False)
@@ -263,14 +294,17 @@ class Members:
                     raise ReviewError("Check member removal.")
                 self.log(gid,mid,name,room,"kick","Automatic escalation",case_id=case_id)
             else:
-                applied = await self.act(gid,dict(action="warn" if count==0 else "ban",mid=mid,identity=key,
+                duration=int(step[4:]) if step.startswith("ban_") else None
+                applied = await self.act(gid,dict(action="ban" if duration else step,mid=mid,identity=key,
                     mention=mention(author),confirm=True,revision=row["revision"] if row else 0,
-                    reason="Please follow the group rules. Further violations may restrict posting.",
-                    duration=config["ban_for"]), case_id=case_id)
+                    reason=WARNINGS.get(rule,"Please follow the group rules."), duration=duration),
+                    verify=verify, case_id=case_id)
                 if applied is False:
                     return  # A suppressed warning must not advance escalation.
-            self.mark(gid,mid,"step")
+            self.mark(gid,mid,"step",source)
         except Exception:
+            if warning_kind:
+                raise  # The post is still present. Leave the case open for review.
             self.log(gid,mid,name,room,"failed","Escalation unconfirmed. Check the member in SimpleX.")
             await self.mod.alert()
 
@@ -281,14 +315,10 @@ class Members:
         if row and row["until"] is not None and row["identity"] == identity(author):
             return  # Posts already in transit can still need removal after a block.
 
-        def verify(info, people, member):
-            if (member.get("blockedByAdmin") is not False or member.get("memberStatus") not in ACTIVE
-                    or rule in self.exemptions(gid, member)):
-                raise ReviewError("Member status changed.")
         await self.act(gid, dict(action=action, mid=mid, identity=identity(author), confirm=True,
                                  revision=row["revision"] if row else 0, mention=mention(author),
                                  reason=WARNINGS[rule], duration=post_duration(self.mod.rules.get(gid)[0], kind)),
-                       verify=verify, case_id=case_id)
+                       verify=self.post_check(gid, rule), case_id=case_id)
 
     async def act(self, gid, data, expired=False, *, verify=None, rename_from=None, case_id=None):
         mid, action = data.get("mid"), data.get("action")

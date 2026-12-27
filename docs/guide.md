@@ -28,7 +28,7 @@ Check **Settings → Groups** for Rook’s role in each group. After changing it
 | --- | --- |
 | Member | Review matches, configure rules and test in Preview. If Rook can post, it can also answer commands when enabled. |
 | Moderator | Receive member reports. Enable Live for manual or automatic removal, warnings, private strikes and posting bans. |
-| Admin | Also manage Rook’s invitations and group links, decline requests, change roles and remove members. |
+| Admin | Also set a posting wait, manage invitations and group links, decline requests, change roles and remove members. |
 | Owner | Also change the group profile, admission, permissions and preferences, grant ownership or delete the group for everyone. |
 
 Moderators can also approve join requests. Rook requires Live for member actions, including private strikes, and changes to existing SimpleX groups. Below Moderator, Live switches off for that group. Restoring access leaves Live off until you enable it again.
@@ -95,17 +95,44 @@ Post rules use the same [actions](#actions). Choose **Remove + Block** to reveal
 | Rule | What it checks |
 | --- | --- |
 | Blocked words | Whole words or phrases in text, captions and filenames. Ignores case. [Disguised spellings](#disguised-spellings) go to review by default. |
-| Links & domains | Set separate actions for blocked sites and links with common scam phrases. Lists include subdomains. **Restrict all other sites** also flags unlisted domains. |
-| Message limit | Choose an action, then set the number of messages and seconds. Rook counts each member separately. |
-| New members | Restrict links, attachments or both during the first hours after Rook sees a join. |
+| Links & domains | Choose separate actions for **All links**, **Suspicious links** and **Blocked domains**. Add exceptions under **Allowed domains**. |
+| Spam protection | Set speed and repeat limits, or review matching posts from different members. |
+| New members | Allow posts immediately or set a read-only wait in minutes, hours or days. Requires Admin and Live. |
 | [Name protection](#name-protection) | Staff names and names you reserve. Lookalikes go to review by default. |
 | Images & files | Set actions for images, other attachments and files matching a restricted extension or size. **File type & size limits** contains the optional limits. Rook checks metadata without downloading files. |
-| Repeated posts | Four identical posts from one member in 30 seconds. Rook also checks each additional copy while four remain in that window. Links default to removal in Live. Text without a link requires 20 characters and defaults to review. |
-| Similar messages | Check the third and subsequent near-duplicates from one member in a minute. Rook compares up to 10 recent posts with at least 20 normalized characters. The action applies to the newest post. |
-| Raid protection | A surge of joins in one minute starts 10 minutes of checks on links and attachments from members who joined in the last 10 minutes. |
-| Escalation & expiry | Optional warning, timed posting ban and repeat ban or Admin removal. Choose 0 days to keep counts indefinitely. |
+| Raid protection | Temporarily require approval for link joins or extend posting waits. |
+| Escalation | Choose which rules count, set each penalty and test it. Warnings and strikes have a separate expiry. |
 
-**Presets & copy** previews the changes before applying them. Relaxed, Balanced and Strict change limits, new member restrictions, repeats and raid handling. They preserve your lists, file settings and escalation. Custom keeps the current rules for editing. Copying from another group replaces all moderation rules, including escalation and expiry. It leaves member records and replies separate. **What will Rook do?** explains active filters.
+**Presets & copy** previews the changes before applying them. Relaxed, Balanced and Strict change limits and repeat actions. They preserve raid protection, posting waits, lists, file settings and escalation. Custom keeps the current rules for editing. Copying from another group replaces all moderation rules, including raid protection. It leaves member records and replies separate. **What will Rook do?** explains active filters.
+
+### Raid protection
+
+Open **Rules → Raid protection**. Set a join count, time window and protection duration. The summary shows what will change. Open **Advanced settings** to adjust approval, posting waits and alerts. For example, 8 distinct joins in 60 seconds can start 30 minutes of protection. Choose **Activate now** for a manual start. Select the active banner to see the time left or **End now**. New joins do not reset the countdown.
+
+- **Approval for link joins** requires Owner. During protection, subsequent group-link joins go to **Inbox → Requests**. Existing approvals and later manual changes stay in place. Ending protection never approves pending requests automatically.
+- **Posting wait** requires Admin. A longer wait applies to new Members and extends active Rook waits for the arrivals that triggered the surge. Ending protection removes the extra time. The normal wait still counts from when each person joined.
+- **Private alerts** use the contact in Settings and share the one-minute alert limit. No automatic bans, mass removals or link revocations occur.
+
+Keep Rook connected and Live. After a restart, enable Live to resume an active timer or restore expired settings. Check Activity if SimpleX cannot confirm an approval change. Older raid filters no longer apply a second action to links or files. Existing surge triggers keep notification-only behavior until you select admission or posting changes.
+
+### Spam protection
+
+Open **Rules → Spam protection**. The first three checks count each member separately and let you choose a message count, an action and a 1–300 second window. Coordinated spam compares posts from different members in the same group. If multiple rules match, the strongest action wins.
+
+| Check | When it acts |
+| --- | --- |
+| Message speed | **Allow up to** 2 in 5 seconds means the third message triggers the action, even if every message is different. Choose 1–200. |
+| Identical messages | **Trigger at** 4 in 30 seconds means the fourth copy triggers the action. Choose 2–20. Set separate actions for links and plain text. Text without a link requires at least 20 characters. Removal can include earlier matching copies. |
+| Similar messages | **Trigger at** 3 in 60 seconds checks for small wording changes. Choose 2–20. Rook compares recent messages of at least 20 normalized characters and acts on the newest one. This check starts off. |
+| Coordinated spam | Three different members share a matching link or similar text in one minute. Rook checks up to 80 recent posts and sends the newest match to review. Plain text needs 20 characters. This works independently of raid protection. |
+
+### New members
+
+In **Rules → New members**, choose **After a waiting period**, enter a duration up to 30 days and select **Apply live**. Saving here replaces any older new-member link and attachment filters. Changes apply to future joins. In **Members**, select someone to see the time left or choose **Allow posting now**.
+
+Rook temporarily changes new Members to Observers when it sees them join in Live. Existing members, staff, people who joined as Observers and members exempt from the wait keep their roles. A message can appear before the role change reaches everyone. Rook tries to remove posts received during the wait without warnings, strikes or escalation. Normal message rules apply afterward. Name protection runs separately.
+
+Keep Rook connected and Live. Waits survive restarts, but restoring posting access requires Live. Rook checks the member and role again before restoring Member. A later role change takes priority. If Rook cannot confirm the change, check **Activity** and the member’s role in SimpleX.
 
 ### Several messages at once
 
@@ -113,7 +140,38 @@ Rook issues **one automatic warning or strike per member per group every 30 seco
 
 For example, ten posts matching **Remove + Strike** in a few seconds appear in **Activity** as **10 messages removed · 1 strike**. Open **Details** for the messages and matched rules. Only confirmed actions count. If a warning times out, Rook waits the same 30 seconds before trying another warning or strike because the first one may have reached the group.
 
-**Escalation** advances at most once every 30 seconds on confirmed automatic **Remove** actions. The first step warns publicly. The next blocks posting temporarily. Subsequent offenses repeat the block unless you select member removal, which requires Admin. A skipped warning does not advance escalation. Combined actions such as **Remove + Warn**, strikes and reports never advance these steps.
+### Escalation
+
+Turn on **Rules → Escalation**. Under a post rule set to **Warn** or **Remove**, choose **Count toward escalation**. You can also change the same selection under **Escalation → Rules that count**.
+
+- **Warn** keeps the message. Leave the box unchecked for a public reminder only. Check it to use the next escalation step instead. A posting block replaces the warning for that offense.
+- **Remove** counts by default, once SimpleX confirms removal. Uncheck the box to remove messages without adding offenses.
+
+Choose **Count offenses** for this group. Both modes use one cooldown per member and the same offense expiry.
+
+| Mode | With a link warning followed by a speed violation after the cooldown |
+| --- | --- |
+| **Shared** (default) | All selected rules use one count. The speed violation gets the second penalty. |
+| **Per rule** | Each rule has its own count and can have its own penalties. The first speed violation gets the first speed penalty. Another link can still trigger the second link penalty. |
+
+**Custom steps** are optional in **Per rule**. Open **Rules that count**, choose **Steps** beside a checked rule, then select **Custom**. Choose the first, second, and third or later penalties. You can also do this below **Count toward escalation** when editing a rule. A **Custom** label marks rules with their own steps.
+
+For stricter links, keep the group defaults at **Warn publicly → Block for 1 hour → Block for 1 day**. Set **Message speed** to **Custom → Warn publicly → Warn publicly → Block for 5 minutes**. Compare them in **Test escalation** before saving.
+
+**Use group defaults** removes a rule’s custom steps. **Shared** uses the group defaults for every rule and keeps custom steps for the next time you select **Per rule**.
+
+Switching modes keeps active offenses and posting blocks. Shared combines unexpired offenses. Per rule uses the rule recorded with each offense. Older offenses without a recorded rule count only in Shared.
+
+Only the winning rule can count. Manual actions, posting waits, reviews and combined actions never add offenses.
+
+For example, set **Links & domains → All links** to **Warn**, check **Count toward escalation**, and choose **Warn publicly → Block for 1 hour → Block for 1 day**. Starting at zero, the first link earns a warning. A second link after the cooldown blocks posting for an hour. Another link after the block ends can trigger the one-day block if both earlier offenses still count. A stronger spam rule can still remove a message.
+
+Choose a public warning, a private strike or a timed posting block for each offense. The third action applies to later offenses too. **Repeat second** uses the second action and its duration. **Remove member** is available for the third and later offenses and requires Admin.
+
+- **Count once every** limits how often one member can advance in one group. With 30 seconds selected, ten posts removed in five seconds count once. Extra posts do not restart the timer. An unconfirmed or suppressed warning or strike does not advance the member.
+- **Forget each offense after** controls how long each offense affects the next penalty. **Warnings & strikes** controls their separate counts. Choose **Never** to keep a count until you reset it.
+- **Test escalation** uses the choices shown on screen, even before saving or enabling escalation. Choose **Two different rules** to compare modes. The test starts with zero offenses and spaces separate offenses past any posting block and cooldown. No test calls SimpleX or changes member records.
+- **Members** shows the offense count and next action, separately for each rule when selected. **Reset escalation** clears all of that member’s offenses in this group. Active posting blocks, warnings and strikes stay in place.
 
 Age limits expire each warning, strike and step separately, even in Preview. Older counts without timestamps start aging at upgrade. Expiring a count does not erase a sent warning or lift a ban.
 
@@ -123,7 +181,16 @@ Rook checks all applicable post rules together and chooses one action per messag
 
 In **Inbox** or **Activity**, open the rule count to see the winning rule first and every other match below it. The details show the rules at the time of the match. The status on the card shows what actually happened. Confirmed combined actions share one card. An unconfirmed follow-up has its own warning in **Activity**. In **Test rules**, the result shows the latest match in your sample.
 
-Allowed domains skip link spam checks. Saving rules or changing mode resets the rate and repetition counters.
+Saving rules or changing mode resets the rate and repetition counters.
+
+### Links & domains
+
+- **All links** starts off. Choose **Review** to flag links, including bare domains and SimpleX invitations. Rook checks the message and its link targets without opening any site.
+- **Suspicious links** checks for scam phrases alongside links, such as “claim your prize.” Choose a stronger action here if ordinary links only need review.
+- **Blocked domains** applies the chosen action to listed sites. If you previously enabled **Restrict all other sites**, that setting is preserved under **Also restrict sites outside the allowed list**.
+- **Allowed domains** skips link checks when every link in the message is allowed. Both lists include subdomains. A blocked subdomain takes priority over an allowed parent. New member restrictions, raid protection and other independent rules still apply.
+
+To allow links only to certain sites, list them under **Allowed domains** and set **All links** to the action you want for other links. Test an allowed site and an outside site in **Test rules** before enabling Live.
 
 ### Disguised spellings
 
@@ -139,8 +206,8 @@ Uncertain disguises go to review whenever that check is enabled.
 | --- | --- |
 | Off | Ignore this kind of match. |
 | Review | Send the match to the Inbox. This is the default for disguised spellings. |
-| Warn | Post a public reminder about the matching rule. The message stays. |
-| Remove | Remove the message. |
+| Warn | Keep the message. Send a public reminder or, when selected, apply the next escalation step. |
+| Remove | Remove the message, then apply the next escalation step if selected. |
 | Remove + Warn | Remove the message, then warn publicly. |
 | Remove + Strike | Remove the message, then add a private strike. |
 | Remove + Block | Remove the message, then restrict posting for the selected duration. |

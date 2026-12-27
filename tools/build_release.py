@@ -8,7 +8,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     ".gitignore", "LICENSE", "README.md", "CONTRIBUTING.md", "Start Rook.cmd", "requirements.txt",
-    "app.py", "desk.py", "disguises.py", "group_control.py", "members.py", "moderation.py",
+    "app.py", "desk.py", "disguises.py", "group_control.py", "members.py", "moderation.py", "posting_wait.py", "raid_protection.py",
     "name_protection.py", "project.py", "replies.py", "rules.py", "rook_access.py", "rook_runtime.py",
     ".dockerignore", "Dockerfile", "compose.yaml", "compose.remote.yaml", "pyproject.toml",
     "test_automation.py", "test_desk.py", "test_group_control.py", "test_rook.py",

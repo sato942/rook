@@ -172,16 +172,21 @@ class Automation(unittest.IsolatedAsyncioTestCase):
 
     async def test_joins_are_unique_and_time_limited(self):
         self.mod.rules.save(12,dict(raid=2),0)
+        self.g["membership"]["memberId"]="self"
+        self.mod.arm(12)
         now=time.time()
         for mid in [31,31]:
             await self.mod.joined(self.g,mid,now,now)
-        self.assertFalse(self.mod.rules.raids)
+        self.assertIsNone(self.rook.raids.get(12))
         await self.mod.joined(self.g,42,now,now)
         await self.feed(1,"https://new.example")
-        self.assertEqual(self.mod.inbox.list()[0]["kind"],"raid")
+        self.assertFalse(self.mod.inbox.list())
+        row = self.rook.raids.get(12)
+        self.assertEqual(row["until"]-row["started"],1800)
         self.assertEqual(len(self.rook.members.history()),1)
-        self.mod.rules.prune(now+601)
-        self.assertFalse(self.mod.rules.raids)
+        self.rook.raids.db.execute("UPDATE raid_sessions SET until=0")
+        await self.rook.raids.tick()
+        self.assertIsNone(self.rook.raids.get(12))
 
     async def test_similar_is_review_only(self):
         self.mod.rules.save(12,dict(similar=True),0)

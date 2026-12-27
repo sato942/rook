@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Only the public offline screen and its assets may enter Cache Storage.
-const NAME="rook-offline-1";
+const NAME="rook-offline-2";
 const FILES=["/offline.html","/rook.css","/login.js","/rook.svg"];
 self.addEventListener("install",e=>e.waitUntil(
   caches.open(NAME).then(cache=>cache.addAll(FILES)).then(()=>self.skipWaiting())

@@ -4,6 +4,7 @@ import base64
 from copy import deepcopy
 import json
 import re
+import time
 
 from simplex_chat.core import ChatAPIError
 
@@ -330,6 +331,8 @@ class GroupControl:
                     dict(info,groupProfile=p,fullGroupPreferences={**info["fullGroupPreferences"],**p.get("groupPreferences",{})}),action),
                     "SimpleX returned different settings. Reopen the group to check.")
                 info = updated
+            if action == "admission" and "review" in changes:
+                self.rook.raids.override(gid)
             self.rook.groups[gid]["name"] = group_name(info)
             self.rook.groups[gid]["fullDelete"] = full_delete(info)
         elif action in LOCAL:
@@ -440,6 +443,7 @@ class GroupControl:
                 valid(any(i["groupId"]==gid and i["groupMemberId"]==mid for i in removed),
                       "Removal unconfirmed. Check the group before trying again.")
             self.rook.members.clear_block(gid,mid,m["key"])
+            self.rook.waits.finish(gid, mid)
         elif action in ("approve","role"):
             role=changes.get("role")
             self.check_role(mine,role,typed,approval=action=="approve")
@@ -453,6 +457,8 @@ class GroupControl:
                     accepted=await self.api.api_accept_member(gid,mid,role)
                     valid(accepted["groupId"]==gid and accepted["groupMemberId"]==mid,
                           "Approval unconfirmed. Check the group.")
+                    if role == "member":
+                        await self.rook.mod.joined(info, mid, time.time(), member=accepted)
                     await self.rook.names.joined(gid, accepted)
             else:
                 valid(role!=m["role"],"Choose a different role.")
@@ -464,6 +470,7 @@ class GroupControl:
                     after=await self.people(info)
                     valid(any(r["key"]==m["key"] and r["role"]==role for r in after),
                           "Role unconfirmed. Refresh the group before trying again.")
+                self.rook.waits.finish(gid, mid)
         else:
             valid(m["status"] in ACTIVE)
             key = "hidden" if action=="hide" else "blocked"

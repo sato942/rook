@@ -274,6 +274,7 @@ async function deskProfile(gid,m,back){
     const again=()=>deskProfile(gid,m,back);
     pane(p.name,room(gid)+(p.image?'<img class="profilePhoto" alt="" src="'+esc(p.image)+'">':"")+
       '<h3>'+nameOf(p.full||p.name)+'</h3><p>'+roleName(p.role)+' · '+esc(p.status)+' · #'+p.id+'</p>'+
+      (["member","author","observer"].includes(p.role)&&activeGroup(p)?offenseProgress(gid,p.id):"")+
       (p.bio?'<p dir="auto">'+esc(p.bio)+'</p>':"")+'<div class="sheet">'+
       (p.support?deskBtn("openSupport","Member support"+icon("right"),"line"):"")+
       (p.direct?deskBtn("openDirect","Direct message"+icon("right"),"line"):"")+

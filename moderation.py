@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Group moderation rules and a local, short-lived review inbox."""
 
-from collections import defaultdict, deque
+from collections import deque
 from datetime import datetime
 import hashlib
 import json
@@ -10,10 +10,9 @@ import sqlite3
 import time
 
 from rules import (ATTACHMENTS, POSTS, REMOVALS, RULE_KEYS, Match, Rules,
-                   ReviewError, description, plan, signature)
+                   ReviewError, counts_for_escalation, description, plan, signature)
 
-WINDOW = 30
-COPIES = 4
+WINDOW = 30  # A new post must still be fresh to trigger a Live action.
 BURST_SECONDS = 30
 # These are Rook's minimum roles. Even a local strike requires an armed group.
 ROLE_LEVEL = {"moderator": 1, "admin": 2, "owner": 3}
@@ -153,6 +152,8 @@ class Inbox:
         reason = "\n".join(dict.fromkeys(h.reason for h in hits))
         planned = hit.action in REMOVALS
         outcome = plan(config, hit.action, kind=hit.kind)
+        if counts_for_escalation(config, hit.source or hit.kind, hit.action):
+            outcome = "Keep message · Escalate in Live" if hit.action == "warn" else "Remove · Escalate in Live"
         pending, protected = [], set()
         for row in self.matching(group["groupId"], ids):
             targets = json.loads(row["targets"])
@@ -233,8 +234,10 @@ class Moderator:
         self.groups = {}
         self.live = {}  # group ID -> arm time. Never persisted.
         self.rename_waits = {}  # (group, member) -> (case, deadline), only during this Live session
-        self.recent = defaultdict(lambda: deque(maxlen=COPIES))
+        self.recent = {}
         self.members = None
+        self.waits = None
+        self.raids = None
         self.api = None
         self.recipient = None
         self.next_alert = 0
@@ -262,19 +265,26 @@ class Moderator:
 
     def prune(self):
         self.inbox.prune()
-        self.rules.prune(time.time())
-        cutoff = time.time() - WINDOW
+        now = time.time()
+        self.rules.prune(now)
+        windows = {}
         for key, posts in list(self.recent.items()):
-            if posts[-1][0] < cutoff:
+            gid = key[0]
+            if gid not in windows:
+                windows[gid] = self.rules.get(gid)[0]["repeat_seconds"]
+            if posts[-1][0] < now - windows[gid]:
                 del self.recent[key]
 
-    async def joined(self,group,mid,when,now=None):
+    async def joined(self,group,mid,when,now=None,member=None):
         gid=group["groupId"]
-        if group.get("useRelays") or group.get("businessChat") or not self.rules.joined(gid,mid,when,now):
+        if group.get("useRelays") or group.get("businessChat"):
             return
-        if self.members:
-            self.members.log(gid,0,"Rook",group_name(group),"raid","Join surge · Extra checks for 10 minutes.")
-        await self.alert("Rook detected a surge of new members. Check the group in Rook.")
+        now = time.time() if now is None else now
+        surge = self.rules.joined(gid,mid,when,now,self.live.get(gid,0))
+        if surge and self.raids:
+            await self.raids.joined(gid)
+        if self.waits:
+            await self.waits.joined(gid, mid, when, now, member)
 
     async def ingest(self, entry, now=None):
         """Only incoming, main-thread group messages can reach the rules."""
@@ -310,12 +320,21 @@ class Moderator:
         iid = meta["itemId"]
         sent = timestamp(meta)
         mid = member["groupMemberId"]
+        # A post can arrive before the Observer change propagates. Do not run any
+        # warnings, strike rules, escalation, or rate counters during the wait.
+        if self.waits and self.waits.restricted(gid, member, sent):
+            hit = Match("wait", "Sent during the posting wait.", "remove")
+            decision = self.inbox.record_post(group, member, item, [iid], [hit], self.rules.get(gid)[0], now)
+            if decision:
+                await self.respond(gid, decision[0], member, "remove", sent, now, notify=decision[1])
+                return decision[0]
+            return
         skips = self.members.exemptions(gid,member) if self.members else set()
-        hits, trusted = self.rules.check(gid, mid, item, sent, now, self.live.get(gid, 0), skips)
+        hits, links = self.rules.check(gid, mid, item, sent, now, self.live.get(gid, 0), skips)
         config = self.rules.get(gid)[0]
         copies = []
-        if not trusted and content["type"] in ("text", "link") and not item.get("quotedItem"):
-            copies = self.check_spam(gid, mid, item, text, sent, now, skips, config, hits)
+        if not links.trusted and content["type"] in ("text", "link") and not item.get("quotedItem"):
+            copies = self.check_spam(gid, mid, item, text, sent, now, skips, config, hits, links.present)
         if not hits:
             return
 
@@ -329,44 +348,51 @@ class Moderator:
             return
         case_id, notify = decision
         # Keep the sliding window. record_post excludes already decided copies.
-        await self.respond(gid, case_id, member, hit.action, sent, now, notify=notify)
+        await self.respond(gid, case_id, member, hit.action, sent, now, notify=notify,source=hit.source or hit.kind)
         return case_id
 
-    def check_spam(self, gid, mid, item, text, sent, now, skips, config, hits):
+    def check_spam(self, gid, mid, item, text, sent, now, skips, config, hits, has_link):
         iid = item["meta"]["itemId"]
         armed = self.live.get(gid, 0)
         if "similar" not in skips and self.rules.similar(gid, mid, iid, text, sent, now, armed):
-            hits.append(Match("similar", "Three similar posts from one member in a minute.",
-                              config["similar_action"]))
+            hits.append(Match("similar", f"{config['similar_count']} similar messages from one member "
+                              f"in {config['similar_seconds']}s.", config["similar_action"]))
+        # Keep the existing repeated-post thresholds separate from link detection.
         linked = bool(URL.search(text))
-        if not linked and len(text) < 20:
+        if (config["coordinated"] and "coordinated" not in skips and
+                self.rules.coordinated(gid, mid, iid, text, sent, now, armed, linked or has_link)):
+            hits.append(Match("coordinated", "3 members shared matching messages in 1 minute.", "review"))
+        if not has_link and not linked and len(text) < 20:
             return []
         key = (gid, mid, fingerprint(signature(item)))
         copies = []
-        if max(armed, now - WINDOW) <= sent <= now + 2:
-            posts = self.recent[key]
-            while posts and posts[0][0] < now - WINDOW:
+        count, seconds = config["repeat_count"], config["repeat_seconds"]
+        # Only collect fresh arrivals for Live batches, even for a longer detection window.
+        arrival_window = min(seconds, WINDOW) if gid in self.live else seconds
+        if (linked or len(text) >= 20) and max(armed, now - arrival_window) <= sent <= now + 2:
+            posts = self.recent.setdefault(key, deque(maxlen=count))
+            while posts and posts[0][0] < now - seconds:
                 posts.popleft()
             if any(post[1] == iid for post in posts):
                 return []
             posts.append((sent, iid))
             repeated = config["flood"] if linked else config["repeat_action"]
-            if (len(posts) == COPIES and "flood" not in skips and repeated != "off"
-                    and max(t for t, _ in posts) - min(t for t, _ in posts) <= WINDOW):
+            if (len(posts) == count and "flood" not in skips and repeated != "off"
+                    and max(t for t, _ in posts) - min(t for t, _ in posts) <= seconds):
                 copies = [i for _, i in posts]
                 hits.append(Match("flood" if linked else "repeat",
-                                  "Four identical posts from the same member within 30 seconds.", repeated))
+                                  f"{count} identical messages from one member in {seconds}s.", repeated))
         lure = config["lure_action"]
-        if (linked and "lure" not in skips and lure != "off" and LURE.search(text)
+        if (has_link and "lure" not in skips and lure != "off" and LURE.search(text)
                 and (hits or lure in REMOVALS or len(self.recent.get(key, ())) <= 1)):
             hits.append(Match("link", "A link appears alongside language often used in scams.", lure))
         return copies
 
-    async def respond(self, gid, case_id, member, action, sent, now, *, notify=True):
+    async def respond(self, gid, case_id, member, action, sent, now, *, notify=True, source=None):
         if (action != "review" and gid in self.live
                 and max(self.live[gid], now - WINDOW) <= sent <= now + 2):
             try:
-                await self.apply_post(case_id, action, automatic=True, sender=member)
+                await self.apply_post(case_id, action, automatic=True, sender=member,source=source)
                 return
             except ReviewError:
                 notify = True
@@ -472,7 +498,7 @@ class Moderator:
     async def remove(self, case_id, automatic=False, expected_delete=None):
         await self.apply_post(case_id, "remove", automatic, expected_delete)
 
-    async def apply_post(self, case_id, action, automatic=False, expected_delete=None, sender=None):
+    async def apply_post(self, case_id, action, automatic=False, expected_delete=None, sender=None, source=None):
         row = self.inbox.get(case_id)
         gid = row["gid"]
         ids = json.loads(row["targets"])
@@ -492,6 +518,9 @@ class Moderator:
             if expected_delete is not None and expected_delete != full_delete(chat["chatInfo"]["groupInfo"]):
                 raise ReviewError("Deletion settings changed. Check the updated confirmation.")
             originals = {i["meta"]["itemId"]: i for i in chat["chatItems"]}
+            # Prior copies can span the selected interval. The triggering post must
+            # still pass the usual 30-second check and all copies must be from this Live session.
+            copy_window = self.rules.get(gid)[0]["repeat_seconds"] if row["kind"] in ("repeat", "flood") else WINDOW
             for iid in ids:
                 item = originals.get(iid)
                 body = received(item) if item else None
@@ -502,13 +531,20 @@ class Moderator:
                         or fingerprint(signature(item) if row["media"] else body.get("text", "").strip()) != row["digest"]
                         or item["meta"].get("itemLive") or item["meta"].get("itemEdited")):
                     raise ReviewError("Original changed or unavailable in recent history. Check in SimpleX.")
-                if follow and item["chatDir"]["groupMember"].get("memberId") != author["memberId"]:
+                waiting = automatic and row["kind"] == "wait"
+                if waiting and (not self.waits or not self.waits.restricted(gid, author, timestamp(item["meta"]))):
+                    raise ReviewError("Posting access changed. Check this message.")
+                if (follow or waiting) and item["chatDir"]["groupMember"].get("memberId") != author["memberId"]:
                     raise ReviewError("Original author changed. Check this message.")
+                max_age = WINDOW if iid == ids[-1] else max(WINDOW, copy_window)
                 if automatic and ((not row["planned"] and action != "warn") or row["kind"] == "report"
-                                  or timestamp(item["meta"]) < max(self.live[gid], time.time() - WINDOW)):
+                                  or timestamp(item["meta"]) < max(self.live[gid], time.time() - max_age)):
                     raise ReviewError("This message needs a manual check.")
             if action == "warn":
-                await self.members.post_action(gid, author, "warn", row["kind"], case_id=case_id)
+                if automatic and counts_for_escalation(self.rules.get(gid)[0], source, action):
+                    await self.members.escalate(gid, author, case_id, source, warning_kind=row["kind"])
+                else:
+                    await self.members.post_action(gid, author, "warn", row["kind"], case_id=case_id)
                 self.inbox.finish_post(row, "handled")
                 return
             results = await self.api.api_delete_member_chat_item(gid, ids)
@@ -533,5 +569,5 @@ class Moderator:
                 self.members.log(gid, row["mid"], row["author"], row["room"], "failed",
                                  f"Message removed. Check the {detail} before retrying.")
                 await self.alert()
-        elif automatic and self.members and self.rules.get(gid)[0]["escalate"]:
-            await self.members.escalate(gid,author,case_id)
+        elif automatic and self.members and counts_for_escalation(self.rules.get(gid)[0], source, action):
+            await self.members.escalate(gid,author,case_id,source)

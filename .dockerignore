@@ -7,6 +7,8 @@
 !group_control.py
 !members.py
 !moderation.py
+!posting_wait.py
+!raid_protection.py
 !name_protection.py
 !project.py
 !replies.py

@@ -71,7 +71,7 @@ async function openReplies(gid){
   }catch(e){if(current())pane("Automatic replies","<p>"+esc(e.message)+"</p>")}
 }
 
-const exemptions={words:"Blocked words",sites:"Domains",rate:"Message limit",new:"New member restrictions",media:"Images & files",flood:"Identical posts",similar:"Similar messages",raid:"Raid restrictions",lure:"Suspicious links"};
+const exemptions={words:"Blocked words",links:"All links",lure:"Suspicious links",sites:"Domain restrictions",rate:"Message speed",new:"Posting wait",media:"Images & files",flood:"Identical messages",similar:"Similar messages",raid:"Extra raid wait",coordinated:"Coordinated spam"};
 async function memberRecords(kind){
   const {gid,mid,identity,name}=target,live=isLive(gid);
   const back=()=>memberPanel(gid,mid);
@@ -120,9 +120,9 @@ async function dailySettings(){
 }
 
 const presets={
-  Relaxed:{limit:0,seconds:30,rate_action:"review",hours:0,new_action:"review",flood:"review",similar_action:"off",raid:0,raid_action:"review"},
-  Balanced:{limit:10,seconds:10,rate_action:"review",hours:1,new_action:"review",flood:"remove",similar_action:"review",raid:8,raid_action:"review"},
-  Strict:{limit:5,seconds:10,rate_action:"remove",hours:24,new_action:"remove",flood:"remove",similar_action:"review",raid:5,raid_action:"remove"}
+  Relaxed:{limit:0,seconds:30,rate_action:"review",flood:"review",similar_action:"off"},
+  Balanced:{limit:10,seconds:10,rate_action:"review",flood:"remove",similar_action:"review"},
+  Strict:{limit:5,seconds:10,rate_action:"remove",flood:"remove",similar_action:"review"}
 };
 function explainRules(c){
   const lines=[];
@@ -131,10 +131,10 @@ function explainRules(c){
   lines.push(...postSummary(c));
   lines.push("One action per post. The strongest wins. For blocks, the longest wins.");
   lines.push("One warning or strike per member every 30s. Removals and blocks still apply.");
-  if(c.allowed.length)lines.push("Allowed domains skip link spam checks. Other rules still apply.");
+  if(c.allowed.length)lines.push("Allowed domains skip link checks. Other rules still apply.");
   lines.push("Review · Member reports.");
-  if(c.escalate)lines.push("Live · After removal alone, warn → ban for "+durations[c.ban_for]+(c.kick?" → remove member (Admin).":" → repeat ban."));
-  if(c.expire_days)lines.push("Expire warnings, strikes and escalation steps after "+c.expire_days+" days, including in Preview.");
+  if(c.escalate)lines.push(escalationSummary(c));
+  if(c.expire_days)lines.push("Warnings and strikes expire after "+dayLabel(c.expire_days)+".");
   return '<ul class="explanations">'+lines.map(line=>'<li>'+esc(line)+'</li>').join("")+'</ul>';
 }
 function ruleTools(gid){
@@ -146,11 +146,11 @@ function ruleTools(gid){
   pane("Presets & copy",label+select+'<div id="ruleDraft"></div><div class="end">'+cancel+deskBtn("applyDraft","Apply","primary")+'</div>');
   function update(){
     const key=$("f-preset").value,source=sources.find(g=>key==="source"+g.id);
-    const next=source?state.policies[source.id].config:key==="Custom"?config:{...config,...presets[key],new_links:true,new_files:true};
-    const required=needsAdmin(next)?"kick":"remove",issue=roleProblem(findGroup(gid),required);
+    const next=source?state.policies[source.id].config:key==="Custom"?config:{...config,...presets[key]};
+    const required=ruleRole(next),issue=roleProblem(findGroup(gid),required);
     const info=key==="Custom"?"Edit individual rules on the Rules page.":source?
       "Replace this group’s rules, including reserved names and escalation. Replies and member exceptions stay separate.":
-      "Changes limits, new members, repeats and raid protection. Keeps your lists, file rules and escalation.";
+      "Changes message speed and repeat actions. Keeps raid protection and posting waits.";
     $("ruleDraft").innerHTML='<p>'+esc(info)+'</p>'+
       (source?'<details class="more"><summary>Review lists</summary>'+["words","allowed","blocked","reserved_names"].map(k=>'<p>'+({words:"Words",allowed:"Allowed",blocked:"Blocked",reserved_names:"Reserved names"})[k]+" · "+esc(next[k].join(", ")||"None")+"</p>").join("")+'</details>':"")+
       explainRules(next)+(issue?'<div class="note warn">'+esc(issue)+'</div>':"");

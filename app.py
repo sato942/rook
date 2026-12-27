@@ -17,12 +17,14 @@ from aiohttp import web
 from simplex_chat import Bot, BotProfile, SqliteDb
 
 from moderation import (ACTIVE, REQUIRED_ROLES, Inbox, Moderator, ReviewError, fingerprint,
-                        group_details, received, role_issue)
+                        group_details, received, role_issue, timestamp)
 from members import Members
 from name_protection import KINDS as NAME_CASES, NameProtection
 from group_control import GroupControl
 from desk import Desk
-from rules import NAME_RULES, needs_admin, signature
+from rules import NAME_RULES, STEP_RULES, rule_role, signature, wait_duration, escalation_rules, simulate_escalation, validate
+from posting_wait import PostingWait
+from raid_protection import RaidProtection
 from replies import Replies, SPEAKERS
 from project import SOURCE_OFFER, SOURCE_URL, VERSION
 from rook_runtime import ROOT, check_runtime, data_directory, native_setup
@@ -48,12 +50,12 @@ async def simulate(config, data):
     mod = Moderator(Inbox())
     try:
         mod.rules.save(1, config, 0)
+        if data.get("new") and config.get("wait_minutes"):
+            return {"action": "Read-only", "reason": "New members can post after " +
+                    wait_duration(config["wait_minutes"]) + ". No warnings or strikes."}
         now = time.time()
         if data.get("new"):
             mod.rules.joined(1, 2, now - 60)
-        if data.get("surge") and config.get("raid"):
-            mod.rules.raids[1]=now+600
-            mod.rules.joined(1,2,now-60)
         member = {"groupId": 1, "groupMemberId": 2, "memberRole": "member", "localDisplayName": "Sample"}
         entry = {"chatInfo": {"type": "group", "groupInfo": {"groupId": 1, "localDisplayName": "Test"}}}
         item = entry["chatItem"] = {
@@ -66,6 +68,8 @@ async def simulate(config, data):
         stamp = datetime.fromtimestamp(now, timezone.utc).isoformat()
         case_id = None
         for i in range(1, count + 1):
+            if data.get("different"):
+                member["groupMemberId"] = i+1
             if kind=="text" and data.get("variations"):
                 item["content"]["msgContent"]["text"]=text+" "+str(i)
             item["meta"] = {"itemId": i, "itemTs": stamp}
@@ -123,9 +127,11 @@ class Rook:
             self.mod = Moderator(Inbox(self.folder / "reviews.sqlite3"))
         self.groups = self.mod.groups
         self.members = Members(self.mod, self.demo)
+        self.waits = self.mod.waits = PostingWait(self)
         self.replies = Replies(self.mod)
         self.daily, self.daily_error = None, ""
         self.control = GroupControl(self)
+        self.raids = self.mod.raids = RaidProtection(self)
         self.desk = Desk(self)
         self.names = NameProtection(self)
         self.departed = []
@@ -145,7 +151,7 @@ class Rook:
         self.groups.update(current)
         for gid in list(self.mod.live):
             if (not self.groups.get(gid, {}).get("eligible") or
-                    needs_admin(self.mod.rules.get(gid)[0]) and role_issue(self.groups[gid]["role"],"kick")):
+                    role_issue(self.groups[gid]["role"],rule_role(self.mod.rules.get(gid)[0]))):
                 self.mod.disarm(gid)
         for gid in list(self.replies.on):
             group = current.get(gid, {})
@@ -166,7 +172,7 @@ class Rook:
         self.client = bot
         for tag in GROUP_EVENTS | {"newChatItems", "groupChatItemsDeleted", "chatItemsDeleted",
                                    "joinedGroupMember", "memberAcceptedByOther", "memberBlockedForAll",
-                                   "groupMemberUpdated"}:
+                                   "groupMemberUpdated","connectedToGroupMember"}:
             bot.on_event(tag)(self.dispatch)
         try:
             async with bot:
@@ -192,6 +198,9 @@ class Rook:
                 self.daily = None
                 self.mod.recent.clear()
                 self.mod.rules.rates.clear()
+                self.mod.rules.campaigns.clear()
+                self.mod.rules.joins.clear()
+                self.raids.notices.clear()
                 self.link = ""
                 self.profile_name = ""
                 self.contacts.clear()
@@ -217,8 +226,19 @@ class Rook:
                     await self.refresh_role(entry["chatInfo"]["groupInfo"]["groupId"])
                     continue
                 if change:
+                    if change.get("type") == "memberRole" and entry["chatInfo"]["type"] == "group":
+                        actor = entry["chatItem"].get("chatDir", {}).get("groupMember", {})
+                        self.waits.role_event(entry["chatInfo"]["groupInfo"], change.get("groupMemberId"),
+                                              actor.get("groupMemberId"))
+                    if change.get("type") in ("memberAdded", "memberAccepted"):
+                        await self.mod.ingest(entry)
+                        await self.names.event(entry)
+                        continue
                     await self.names.event(entry)
                 await self.mod.ingest(entry)
+                sender = entry["chatItem"].get("chatDir", {}).get("groupMember") or {}
+                if sender and self.waits.restricted(sender.get("groupId"), sender, timestamp(entry["chatItem"]["meta"])):
+                    continue
                 await self.replies.handle(entry)
         elif kind in {"joinedGroupMember", "memberAcceptedByOther", "memberBlockedForAll"}:
             member, gid = event["member"], event["groupInfo"]["groupId"]
@@ -228,13 +248,22 @@ class Rook:
                 self.members.external_change(gid, member)
             else:
                 # The member record may have been created long before the invitation was accepted.
-                await self.mod.joined(event["groupInfo"],member["groupMemberId"],time.time())
+                await self.mod.joined(event["groupInfo"],member["groupMemberId"],time.time(),member=member)
                 await self.names.joined(gid, member)
+        elif kind == "connectedToGroupMember":
+            self.waits.connected(event["member"])
         elif kind == "groupMemberUpdated":
             await self.names.renamed(event["groupInfo"], event["fromMember"], event["toMember"])
         elif kind == "memberRole":
+            self.waits.role_event(event["groupInfo"], (event.get("member") or {}).get("groupMemberId"),
+                                  (event.get("byMember") or {}).get("groupMemberId"))
             await self.refresh_role(event["groupInfo"]["groupId"])
         elif kind in GROUP_EVENTS:
+            if kind=="groupUpdated":
+                self.raids.group_updated(event)
+            if kind in ("deletedMember","leftMember") and event.get("groupInfo"):
+                gone = event.get("deletedMember") or event.get("member") or {}
+                self.waits.finish(event["groupInfo"]["groupId"], gone.get("groupMemberId"))
             if kind == "contactConnected":
                 self.link = ""
             await self.refresh()
@@ -271,7 +300,7 @@ class Rook:
         return (f"Rook · Last 24 hours · All groups\n"
                 f"New reviews: {cases[0]} · Still pending: {cases[1]} · Removed: {cases[2]}\n"
                 f"Warnings: {actions.get('warn',0)} · Posting bans: {actions.get('ban',0)} · "
-                f"Join surges: {actions.get('raid',0)}")
+                f"Raid protection activations: {actions.get('raid',0)}")
 
     def schedule(self,hour):
         now=datetime.now()
@@ -300,14 +329,17 @@ class Rook:
         for gid in self.groups:
             config, revision = self.mod.rules.get(gid)
             policies[gid] = {"config": config, "revision": revision, "nameExceptions": self.names.exceptions(gid),
-                             "nameError": self.names.errors.get(gid, "")}
+                             "nameError": self.names.errors.get(gid, ""), "stepRules": escalation_rules(config)}
         return {"token": self.token, "mode": self.mode, "demoOnly": self.demo_only, "error": self.error or self.mod.alert_error or self.daily_error,
-                "profileName": self.profile_name,
+                "profileName": self.profile_name, "waiting": self.waits.state(),
+                "stepFields": {key:field for key,(field,_) in STEP_RULES.items()},
+                "stepLabels": {key:label for key,(_,label) in STEP_RULES.items()},
                 "version": VERSION, "sourceUrl": SOURCE_URL,
                 "daily":self.daily[0] if self.daily else None,
                 "departed":self.departed, "desk":True, "requires": REQUIRED_ROLES, "policies": policies, "people": self.members.stats(), "events": events,
                 "cases": cases, "groups": [
-                    dict(g, id=gid, live=gid in self.mod.live, raidUntil=self.mod.rules.raids.get(gid,0), replies=gid in self.replies.on, replyError=self.replies.errors.get(gid,"")) for gid, g in self.groups.items()],
+                    dict(g, id=gid, live=gid in self.mod.live, protection=self.raids.state(gid),
+                         replies=gid in self.replies.on, replyError=self.replies.errors.get(gid,"")) for gid, g in self.groups.items()],
                 "link": self.link, "recipient": self.mod.recipient,
                 "contacts": [{"id": cid, "name": name} for cid, name in self.contacts.items()]}
 
@@ -347,6 +379,19 @@ class Rook:
             else:
                 raise ReviewError("Confirm the private alert contact and delivery time.")
             self.daily_error=""
+        elif op=="testEscalation" and ident in self.groups:
+            config, revision = self.mod.rules.get(ident)
+            if data.get("revision")!=revision:
+                raise ReviewError("Rules changed. Reopen Escalation.")
+            draft = data.get("draft")
+            if not isinstance(draft,dict) or draft.keys()-{"escalation_mode","escalation_steps","offense_days","offense_seconds",
+                                                         "escalation_skip","escalation_warn","escalation_custom"}:
+                raise ReviewError("Check the escalation settings.")
+            return simulate_escalation({**config,**draft},data.get("scenario"),data.get("source"),data.get("other"))
+        elif op in ("raidStart","raidEnd"):
+            await self.raids.action(ident, data)
+        elif op == "allowPosting":
+            await self.waits.allow(ident, data)
         elif op == "deskRead":
             return await self.desk.read(ident,data)
         elif op == "deskApply":
@@ -377,7 +422,7 @@ class Rook:
                 if ident in self.mod.live:
                     if data.get("confirm") is not True:
                         raise ReviewError("Confirm rule changes for this live group.")
-                    await self.mod.checked_group(ident, "kick" if needs_admin(config) else "remove")
+                    await self.mod.checked_group(ident, rule_role(validate(config)))
                 elif data.get("confirm") is True:
                     raise ReviewError("Live is off. Reopen the rule to save it in Preview.")
                 previous = self.mod.rules.get(ident)[0]
@@ -449,14 +494,19 @@ class Rook:
             await self.names.scan(ident)
             if ident in self.names.errors:
                 raise ReviewError(self.names.errors[ident])
-            issue = role_issue(self.groups[ident]["role"], "kick" if needs_admin(self.mod.rules.get(ident)[0]) else "live")
+            issue = role_issue(self.groups[ident]["role"],rule_role(self.mod.rules.get(ident)[0]))
             if issue:
                 raise ReviewError(issue)
             self.mod.arm(ident)
+            await self.raids.tick()
+            await self.waits.tick()
             await self.members.expire()
             if self.names.has_blocks(ident):
                 await self.names.scan(ident)
         elif op == "disable":
+            if ident in self.mod.live and self.raids.get(ident):
+                await self.raids.end(ident)
+                await self.waits.tick()
             self.mod.disarm(ident)
         else:
             raise ReviewError("Action unavailable. Refresh and try again.")
@@ -575,9 +625,12 @@ def make_app(rook, port, access=None):
             async with rook.lock:
                 if time.monotonic() >= next_prune:
                     rook.mod.prune()
+                    rook.waits.prune(time.time())
                     rook.mod.inbox.db.execute("DELETE FROM member_history WHERE stamp < ?", (time.time()-604800,))
                     next_prune = time.monotonic() + 60
                 await rook.members.expire()
+                await rook.raids.tick()
+                await rook.waits.tick()
                 await rook.names.tick()
                 await rook.send_digest()
                 if rook.mode == "preview" and time.monotonic() >= next_names:

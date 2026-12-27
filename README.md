@@ -2,9 +2,11 @@
 
 Rook helps you moderate SimpleX groups from a local web inbox. Review flagged posts, handle reports and set rules for each group. You can try the entire interface with sample messages before connecting a bot.
 
-**[Download Beta 3](https://github.com/sato942/rook/releases/tag/v0.1.0-beta.3)** · [Installation guide](docs/install.md) · [AGPL-3.0-only](LICENSE)
+**[Download Rook 0.2.0 Beta 1](https://github.com/sato942/rook/releases/tag/v0.2.0-beta.1)** · [Installation guide](docs/install.md) · [AGPL-3.0-only](LICENSE)
 
 ![Rook’s demo inbox with sample posts from Coffee Club and Design Circle](docs/inbox.png)
+
+**New in 0.2** · [Set penalties per rule](docs/guide.md#escalation), [delay posting for new members](docs/guide.md#new-members) and [respond to sudden waves of joins](docs/guide.md#raid-protection).
 
 ## Get started
 

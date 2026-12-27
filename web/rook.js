@@ -22,6 +22,7 @@ try { themeChoice = localStorage.getItem(themeKey) ?? localStorage.getItem("scou
 function applyTheme() {
   const dark = themeChoice === "dark" || (themeChoice !== "light" && systemDark.matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.querySelector('meta[name="theme-color"]').content = dark ? "#20201f" : "#efede8";
   const toggle = $("theme");
   if (toggle) {
     toggle.title = dark ? "Switch to light mode" : "Switch to dark mode";
@@ -167,7 +168,7 @@ function burstCard(r){
   if(removed&&removed<total)parts.push(removed+" removed");
   const labels={warn:"1 warning",strike:"1 strike",ban:"Posting blocked",kick:"Member removed"};
   for(const e of effects)parts.push(labels[e.action]||e.action);
-  if(!removed&&!effects.length)parts.push("No new warning");
+  if(!removed&&!effects.length)parts.push("No new penalty");
   const id=r.burst_id,expanded=openCases.has(id);
   return `<article class="burst">
     <div class="meta">${avatar(r)}
@@ -182,7 +183,7 @@ function burstCard(r){
 function renderCard(r) {
   if(r.burst)return burstCard(r);
   const history = r.status !== "pending";
-  const [shape, reason] = {raid:["group","Join surge"],similar:["messages","Similar posts"],flood:["copy","Repeated link"],repeat:["copy","Repeated text"],report:["flag","Member report"],link:["link","Suspicious link"],words:["words","Blocked phrase"],disguised:["words","Disguised word"],site:["link","Blocked domain"],rate:["rate","Over limit"],new:["new","New member"],media:["media","Attachment"]}[r.kind] || ["flag","Review"];
+  const [shape, reason] = {raid:["group","Join surge"],coordinated:["group","Coordinated spam"],similar:["messages","Similar messages"],flood:["copy","Identical links"],repeat:["copy","Identical text"],report:["flag","Member report"],links:["link","All links"],link:["link","Suspicious link"],words:["words","Blocked phrase"],disguised:["words","Disguised word"],site:["link",r.matches?.[0]?.rule==="Unlisted domains"?"Unlisted domain":"Blocked domain"],rate:["rate","Message speed"],wait:["new","Posting wait"],new:["new","New member"],media:["media","Attachment"]}[r.kind] || ["flag","Review"];
   const nameCase=r.kind==="reserved"||r.kind==="lookalike";
   const planned=r.plan||(r.planned?"Remove in Live":"");
   const explanation=!history&&planned?"\n"+(nameCase?"New matches · ":"")+planned:"";
@@ -249,9 +250,10 @@ function render() {
   }
   accessBanner(state.groups.filter(g=>selected?String(g.id)===selected:!single));
   ruleAccess();
-  const surges=state.groups.filter(g=>g.raidUntil*1000>Date.now()&&(!selected||String(g.id)===selected));
+  const surges=state.groups.filter(g=>g.protection&&(!selected||String(g.id)===selected));
   $("surge").hidden=!surges.length;
-  $("surge").textContent=surges.length?"Join surge · Extra checks active in "+surges.map(g=>roomLabel(g.id)).join(", "):"";
+  const banner=surges.map(g=>button("raidView",esc(roomLabel(g.id)+" · "+raidStatus(g))+icon("right"),"plain",g.id)).join("");
+  if($("surge").innerHTML!==banner)$("surge").innerHTML=banner;
   const title={messages:"Messages",pending:"Inbox",manage:"Group settings",rules:"Rules",members:"Members",history:"Activity"}[tab];
   const heading=single&&current ? (tab==="manage"?"":title+(tab==="rules"?" for ":tab==="messages"?" in ":" of "))+nameOf(roomLabel(selected)) : title;
   if($("viewTitle").innerHTML!==heading)$("viewTitle").innerHTML=heading;
@@ -339,7 +341,7 @@ function setup() {
 const roleGuide = `<details class="roleGuide"><summary>Which role does Rook need?</summary>
   <p><strong>Member</strong> · Review matches, test rules and optionally send automatic replies.</p>
   <p><strong>Moderator</strong> · Receive reports. Enable Live for removals, warnings, strikes and posting bans.</p>
-  <p><strong>Admin</strong> · Invite people, manage links, change roles and remove members.</p>
+  <p><strong>Admin</strong> · Set a posting wait, invite people, manage links, change roles and remove members.</p>
   <p><strong>Owner</strong> · Edit the profile, welcome message, admission and permissions. Can delete the group.</p>
 </details>`;
 function settings() {
@@ -349,7 +351,7 @@ function settings() {
   if(state.mode==="starting") return dialog("Starting Rook","<p>Opening your SimpleX profile. This can take a moment.</p>","settings");
   const groups=state.groups.map(g=>{
     let tool="",status=roleName(g.role)+" · "+(g.live?"Live":"Preview");
-    const problem=activeGroup(g)&&roleProblem(g,needsAdmin(state.policies?.[g.id]?.config||{})?"kick":"live");
+    const problem=activeGroup(g)&&roleProblem(g,ruleRole(state.policies?.[g.id]?.config||{}));
     if(g.status==="invited") tool='<div class="inviteActions">'+button("join","Join group","primary",g.id)+button("rejectGroup","Decline","plain",g.id)+'</div>';
     else if (g.live) tool=button("disable","Turn off","",g.id);
     else if (activeGroup(g)&&!problem) tool=button("enable","Enable live","",g.id);
@@ -443,7 +445,7 @@ async function poll() {
 async function send(op,id,after,confirm=false,extra={}) {
   if (busy) return;
   const gid=op==="remove"?state.cases.find(r=>r.id===id)?.gid:id;
-  const feature=op==="member"?extra.action:op==="enable"?"live":op==="remove"||(op==="rules"&&confirm)?"remove":null;
+  const feature=op==="allowPosting"?"role":op==="member"?extra.action:op==="enable"?"live":op==="remove"||(op==="rules"&&confirm)?"remove":null;
   if(feature&&!demo()){
     const problem=roleProblem(findGroup(gid),feature);
     if(problem)return showProblem(problem);
@@ -578,7 +580,8 @@ document.addEventListener("click",async e=>{
     case "connect":case "refresh":case "invite":case "join":case "disable": await send(action,id,"settings");break;
     case "enable": {
       const g=state.groups.find(g=>g.id===id);
-      if(needsAdmin(state.policies[id].config)&&roleProblem(g,"kick"))return showProblem(roleProblem(g,"kick"));
+      const required=ruleRole(state.policies[id].config);
+      if(roleProblem(g,required))return showProblem(roleProblem(g,required));
       dialog("Enable live moderation?",`<p>${nameOf(g.name)} · #${id}</p>${roleHint(g,"live")}${liveSummary(id)}
         <div class="note warn">Resumes timed bans and checks for corrected names. Removals can’t be undone.</div>
         <div class="end">${cancel}${button("confirmLive","Enable live","primary",id)}</div>`);

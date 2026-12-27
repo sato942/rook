@@ -406,6 +406,9 @@ class Desk:
             done={m["groupMemberId"] for m in checked if (m["memberRole"]==role if action=="batchRole"
                   else bool(m.get("blockedByAdmin"))==block)}
             valid(set(keys)<=done,"Only some changes were confirmed. Refresh the group.")
+        if action in ("batchRole", "batchKick"):
+            for mid in keys:
+                self.s.waits.finish(gid, mid)
         if action!="batchRole":
             for m in current:
                 self.s.members.clear_block(gid,m["groupMemberId"],identity(m))

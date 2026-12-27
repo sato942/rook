@@ -4,7 +4,7 @@ Use **one** installation per bot. To use an existing bot, [keep its profile](#ke
 
 ## Desktop
 
-Choose your download from the [Beta 3 release](https://github.com/sato942/rook/releases/tag/v0.1.0-beta.3). The desktop builds include Python and SimpleX. Extract the entire archive, then open Rook. Your default browser opens the inbox.
+Choose your download from the [Rook 0.2.0 Beta 1 release](https://github.com/sato942/rook/releases/tag/v0.2.0-beta.1). The desktop builds include Python and SimpleX. Extract the entire archive, then open Rook. Your default browser opens the inbox.
 
 | Computer | Archive | Open |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ On first launch, try the demo. To connect, choose **Connect SimpleX → Start in
 
 ## Docker
 
-Download [Rook-source.zip](https://github.com/sato942/rook/releases/download/v0.1.0-beta.3/Rook-source.zip), extract it and open a terminal in the folder containing `compose.yaml`. Stop any other Rook using port 18473 first.
+Download [Rook-source.zip](https://github.com/sato942/rook/releases/download/v0.2.0-beta.1/Rook-source.zip), extract it and open a terminal in the folder containing `compose.yaml`. Stop any other Rook using port 18473 first.
 
 ```sh
 docker compose up -d --build
@@ -37,10 +37,10 @@ ssh -N -L 127.0.0.1:18473:127.0.0.1:18473 user@server
 
 ## Python
 
-Use Python 3.11 or newer in a dedicated virtual environment. Download the [Python wheel](https://github.com/sato942/rook/releases/download/v0.1.0-beta.3/rook_simplex-0.1.0b3-py3-none-any.whl). From the download folder, run these commands.
+Use Python 3.11 or newer in a dedicated virtual environment. Download the [Python wheel](https://github.com/sato942/rook/releases/download/v0.2.0-beta.1/rook_simplex-0.2.0b1-py3-none-any.whl). From the download folder, run these commands.
 
 ```sh
-python -m pip install ./rook_simplex-0.1.0b3-py3-none-any.whl
+python -m pip install ./rook_simplex-0.2.0b1-py3-none-any.whl
 rook --demo-only --port 18476
 ```
 
